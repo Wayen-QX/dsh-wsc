@@ -61,6 +61,15 @@ export function apply(ctx: Context, config: ToolSearchConfig): ToolSearchEngine 
   const engine = new ToolSearchEngine(ctx, config, store, workspacePolicy)
   ctx.plugin(DshWscGateway, { engine })
 
+  // dsh-tool-search may already be mounted in a profile. Its global bridge
+  // names are not replaceable in-place, so keep WSC's UI/config gateway alive
+  // and let the existing search plugin own the shared search surface.
+  const existingSearchBridge = ctx.tools.get('tool_search') !== undefined
+  if (existingSearchBridge) {
+    ctx.logger.warn('dsh-wsc: existing tool_search detected; using UI/config coexistence mode')
+    return engine
+  }
+
   // Transform the settled assembly last so earlier listeners keep their turn;
   // a later-registered listener inside next() may still override this result.
   ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
