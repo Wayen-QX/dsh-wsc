@@ -1,0 +1,76 @@
+import type { Context } from '@deepseek-ai/cordis'
+import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
+import type { SearchOutcome } from './types.ts'
+
+/** Search and describe are the only always-eager WSC bridge tools. */
+export const BRIDGE_NAMES = ['tool_search', 'tool_describe'] as const
+
+/** Services the bridge tools need; implemented by the engine. */
+export interface BridgeDeps {
+  /** Search over the deferred catalog (rerank with keyword fallback). */
+  search(query: string, limit: number | undefined, agent: ToolRunContext['agent']): Promise<SearchOutcome>
+  /** Full schema of one catalog tool, or undefined when unknown. */
+  describe(name: string, agent: ToolRunContext['agent']): { name: string; description: string } | undefined
+  /** Inject tools into the session's visible set for subsequent turns. */
+  warm(names: readonly string[], agent: ToolRunContext['agent']): void
+}
+
+function textRender(_args: unknown, value: unknown): { type: 'text'; text: string }[] {
+  return [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }]
+}
+
+function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message
+  return String(error)
+}
+
+/**
+ * Register the search and describe bridge tools. Each returns a JSON string so
+ * the model can parse results directly; failures return a JSON `{ error }`
+ * instead of throwing, keeping the guidance model-visible. Actual tool calls
+ * use the warmed real tool on the next safe step rather than a generic bridge.
+ * @param ctx - the plugin context.
+ * @param deps - engine-backed search/describe services.
+ * @returns the combined disposer for both registrations.
+ */
+export function registerBridgeTools(ctx: Context, deps: BridgeDeps): () => void {
+  const disposers = [
+    ctx.tools.register(defineTool({
+      name: 'tool_search',
+      description: 'Search the deferred tool catalog (tools hidden to save tokens) and return ranked matches. Matches are injected into the visible context for later turns. Ranking uses the configured rerank matcher with a keyword fallback.',
+      parameters: {
+        query: { type: 'string', required: true },
+        limit: { type: 'integer' },
+      },
+      output: { schema: { type: 'string' }, render: textRender },
+      async execute(args: unknown, exec: ToolRunContext): Promise<string> {
+        const { query, limit } = args as { query: string; limit?: number }
+        try {
+          const outcome = await deps.search(query, limit, exec.agent)
+          deps.warm(outcome.matches.map(match => match.name), exec.agent)
+          const payload: Record<string, unknown> = { matches: outcome.matches, mode: outcome.mode }
+          if (outcome.hint !== undefined) payload.hint = outcome.hint
+          return JSON.stringify(payload)
+        } catch (error) {
+          return JSON.stringify({ error: errorMessage(error) })
+        }
+      },
+    })),
+    ctx.tools.register(defineTool({
+      name: 'tool_describe',
+      description: 'Load the full schema (parameters and description) of one deferred tool by name. The tool becomes visible in the context for later turns.',
+      parameters: {
+        name: { type: 'string', required: true },
+      },
+      output: { schema: { type: 'string' }, render: textRender },
+      async execute(args: unknown, exec: ToolRunContext): Promise<string> {
+        const { name } = args as { name: string }
+        const schema = deps.describe(name, exec.agent)
+        if (schema === undefined) return JSON.stringify({ error: `unknown tool "${name}"` })
+        deps.warm([name], exec.agent)
+        return JSON.stringify(schema)
+      },
+    })),
+  ]
+  return () => { for (const dispose of disposers) dispose() }
+}

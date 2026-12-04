@@ -1,0 +1,8 @@
+dsh-wsc includes selectively adapted search and disclosure logic from dsh-tool-search 0.1.11.
+
+Upstream reference:
+  Repository: https://github.com/Letter2025/dsh-tool-search
+  Commit: 92538e01efd98f491f5b3470ebc49ba99a839d93
+  License: MIT
+
+The adapted source remains subject to the upstream copyright and license notice.

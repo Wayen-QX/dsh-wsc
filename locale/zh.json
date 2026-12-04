@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DSH 工作区控制中心",
+    "description": "管理 DSH 的按需工具暴露、工作区默认设置和 Skill 显示策略。",
+    "detail": "docs/DETAIL.md"
+  }
+}

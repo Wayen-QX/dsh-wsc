@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DSH Workspace Control",
+    "description": "Manage on-demand tool exposure, workspace defaults, and Skill visibility for DSH.",
+    "detail": "docs/DETAIL.md"
+  }
+}

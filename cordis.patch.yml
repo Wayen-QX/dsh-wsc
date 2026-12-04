@@ -1,0 +1,16 @@
+# dsh-wsc bundle patch. Runtime defaults stay conservative: tools remain on-demand.
+- insert:
+    - id: dsh-wsc
+      name: 'dsh-wsc'
+      config:
+        enabled: on
+        thresholdPct: 5
+        listingMaxTokens: 4000
+        contextWindow: 128000
+        searchDefaultLimit: 5
+        maxSearchLimit: 20
+        minCatalogSize: 0
+        configScope: user
+        core: []
+        matcherTimeoutMs: 15000
+        maxWarmTools: 8
