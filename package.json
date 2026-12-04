@@ -17,6 +17,11 @@
     },
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
+    "./client": "./client.js",
+    "./gateway": {
+      "types": "./lib/gateway.d.ts",
+      "default": "./lib/gateway.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -25,6 +30,7 @@
     "locale/*.json",
     "docs",
     "icon.svg",
+    "client.js",
     "LICENSE",
     "NOTICE"
   ],
@@ -33,6 +39,15 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-api-remotes"
+      ]
     }
   },
   "peerDependencies": {
@@ -44,7 +59,8 @@
     "@deepseek-ai/dsh-system-prompt": "0.2.2-rc.5",
     "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
     "@deepseek-ai/schemastery": "~3.19.0",
-    "@deepseek-ai/dsh-tool-executor-ptc": "0.2.2-rc.5"
+    "@deepseek-ai/dsh-tool-executor-ptc": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.5"
   },
   "dependencies": {
     "@deepseek-ai/dsh-storage-domain": "0.2.2-rc.5",
@@ -61,6 +77,7 @@
     "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
     "@deepseek-ai/dsh-tool-executor-native": "0.2.2-rc.5",
     "@deepseek-ai/dsh-tool-executor-ptc": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.5",
     "@deepseek-ai/schemastery": "~3.19.0",
     "@types/node": "^22.10.0",
     "typescript": "^5.7.2",

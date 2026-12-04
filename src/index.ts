@@ -20,6 +20,7 @@ import { ToolSearchEngine } from './engine.ts'
 import { registerBridgeTools, type BridgeDeps } from './bridge.ts'
 import { registerManagementTools, registerSetupSkill } from './setup.ts'
 import { openWorkspaceConfigStore, StoredWorkspacePolicyProvider, type AgentWorkspaceLike, type StorageDomainLike, type WorkspaceRegistryLike } from './config-store.ts'
+import { DshWscGateway } from './gateway.ts'
 import type { ToolSearchConfig } from './types.ts'
 
 export const name = 'dsh-wsc'
@@ -58,6 +59,7 @@ export function apply(ctx: Context, config: ToolSearchConfig): ToolSearchEngine 
     },
   }
   const engine = new ToolSearchEngine(ctx, config, store, workspacePolicy)
+  ctx.plugin(DshWscGateway, { engine })
 
   // Transform the settled assembly last so earlier listeners keep their turn;
   // a later-registered listener inside next() may still override this result.
