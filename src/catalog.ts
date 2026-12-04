@@ -1,5 +1,5 @@
 import type { ToolSchema } from '@deepseek-ai/dsh-llm'
-import type { CatalogEntry, CatalogView, ToolGroupSpec } from './types.ts'
+import { UNKNOWN_CATALOG_SOURCE, type CatalogEntry, type CatalogSource, type CatalogView, type ToolGroupSpec } from './types.ts'
 import { groupFor } from './groups.ts'
 
 /**
@@ -25,12 +25,17 @@ export function estimateTokens(text: string): number {
  * @param groups - the configured groups used to annotate each tool.
  * @returns catalog rows in schema order.
  */
-export function snapshotCatalog(schemas: readonly ToolSchema[], groups: readonly ToolGroupSpec[]): CatalogEntry[] {
+export function snapshotCatalog(
+  schemas: readonly ToolSchema[],
+  groups: readonly ToolGroupSpec[],
+  sourceOf?: (toolName: string) => CatalogSource | undefined,
+): CatalogEntry[] {
   return schemas.map(schema => ({
     name: schema.name,
     description: schema.description ?? '',
     parameters: schema.parameters,
     group: groupFor(schema.name, groups),
+    source: sourceOf?.(schema.name) ?? UNKNOWN_CATALOG_SOURCE,
   }))
 }
 
@@ -52,9 +57,14 @@ export function describeTool(entries: readonly CatalogEntry[], name: string): { 
  * bridge) so the setup skill and the model can tell registry from visibility.
  * @param entries - the catalog snapshot.
  * @param deferredNames - tool names currently folded; omitted marks none.
+ * @param loadedNames - tool names already warmed for the current Agent.
  * @returns the grouped view the setup skill reads.
  */
-export function buildCatalogView(entries: readonly CatalogEntry[], deferredNames?: ReadonlySet<string>): CatalogView {
+export function buildCatalogView(
+  entries: readonly CatalogEntry[],
+  deferredNames?: ReadonlySet<string>,
+  loadedNames?: ReadonlySet<string>,
+): CatalogView {
   const counts = new Map<string, number>()
   for (const entry of entries) {
     const key = entry.group ?? 'ungrouped'
@@ -68,6 +78,8 @@ export function buildCatalogView(entries: readonly CatalogEntry[], deferredNames
       description: entry.description,
       group: entry.group ?? null,
       deferred: deferredNames?.has(entry.name) ?? false,
+      loaded: loadedNames?.has(entry.name) ?? false,
+      source: entry.source ?? UNKNOWN_CATALOG_SOURCE,
     })),
   }
 }

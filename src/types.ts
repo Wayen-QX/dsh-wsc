@@ -65,12 +65,31 @@ export interface SearchOutcome {
   readonly hint?: string
 }
 
-/** One catalog row: schema fields plus its resolved group (if any). */
+/** Source attribution confidence is explicit; unknown never means guessed. */
+export type CatalogSourceKind = 'host' | 'plugin' | 'mcp' | 'unknown'
+export type CatalogSourceConfidence = 'verified' | 'unknown'
+
+export interface CatalogSource {
+  readonly kind: CatalogSourceKind
+  readonly id?: string
+  readonly label?: string
+  readonly confidence: CatalogSourceConfidence
+  readonly reason?: string
+}
+
+export const UNKNOWN_CATALOG_SOURCE: CatalogSource = {
+  kind: 'unknown',
+  confidence: 'unknown',
+  reason: 'Host source attribution was not available',
+}
+
+/** One catalog row: schema fields plus group, source, and runtime state. */
 export interface CatalogEntry {
   readonly name: string
   readonly description: string
   readonly parameters: ToolSchema['parameters']
   readonly group: string | undefined
+  readonly source?: CatalogSource
 }
 
 /** One rerank result projected back onto its catalog entry. */
@@ -79,13 +98,21 @@ export interface SearchMatch {
   readonly description: string
   readonly group: string | undefined
   readonly score: number
+  readonly source?: CatalogSource
 }
 
-/** The full catalog the setup skill reads to propose grouping. */
+/** The full catalog the setup UI/skill reads; deferred and loaded are separate. */
 export interface CatalogView {
   readonly count: number
   readonly groups: readonly { readonly name: string; readonly count: number }[]
-  readonly tools: readonly { readonly name: string; readonly description: string; readonly group: string | null; readonly deferred: boolean }[]
+  readonly tools: readonly {
+    readonly name: string
+    readonly description: string
+    readonly group: string | null
+    readonly deferred: boolean
+    readonly loaded: boolean
+    readonly source: CatalogSource
+  }[]
 }
 
 /** What the setup skill writes through `tool_slimmer_update_config`. */

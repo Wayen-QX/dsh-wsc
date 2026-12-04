@@ -84,7 +84,13 @@ export async function searchCatalog(
     if (matches.length >= limit) break
     const entry = entries[hit.index]
     if (entry === undefined) continue
-    matches.push({ name: entry.name, description: entry.description, group: entry.group, score: hit.score })
+    matches.push({
+       name: entry.name,
+       description: entry.description,
+       group: entry.group,
+       score: hit.score,
+       ...(entry.source === undefined ? {} : { source: entry.source }),
+     })
   }
   return matches
 }
@@ -121,5 +127,6 @@ export function keywordSearch(query: string, entries: readonly CatalogEntry[], l
     description: entry.description,
     group: entry.group,
     score,
+    ...(entry.source === undefined ? {} : { source: entry.source }),
   }))
 }

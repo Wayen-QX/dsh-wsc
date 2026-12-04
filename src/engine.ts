@@ -204,7 +204,8 @@ export class ToolSearchEngine {
     const entries = snapshotCatalog(this.ctx.tools.schemas(agent ?? undefined), runtime.config.groups ?? [])
     const eager = await this.eagerNames(agent, entries, runtime.config)
     const deferredNames = new Set(entries.filter(entry => !eager.has(entry.name)).map(entry => entry.name))
-    return buildCatalogView(entries, deferredNames)
+    const loadedNames = new Set(this.warmNamesFor(agent))
+    return buildCatalogView(entries, deferredNames, loadedNames)
   }
 
   /**
