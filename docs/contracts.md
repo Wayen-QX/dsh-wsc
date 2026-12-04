@@ -55,7 +55,7 @@ Relevant methods/types:
 - The caller owns `Domain.close()` and must register it as a plugin effect.
 - Invalid records can use `invalidRecords: 'backup-and-skip'` when appropriate.
 
-Implication: the Profile/Workspace configuration store will use a versioned domain rather than writing an ad-hoc shared JSON file. The storage schema and transactional revision behavior remain a P2 implementation task.
+Implemented in P2: `src/workspace-config.ts` declares the versioned `dsh_wsc_config` domain, and `src/config-store.ts` performs revision-checked Profile/Workspace writes without an ad-hoc shared JSON file.
 
 ### `agentPresets`
 

@@ -19,6 +19,7 @@ import { RuntimeConfigStore, ToolSearchConfigSchema } from './config.ts'
 import { ToolSearchEngine } from './engine.ts'
 import { registerBridgeTools, type BridgeDeps } from './bridge.ts'
 import { registerManagementTools, registerSetupSkill } from './setup.ts'
+import { openWorkspaceConfigStore, StoredWorkspacePolicyProvider, type AgentWorkspaceLike, type StorageDomainLike, type WorkspaceRegistryLike } from './config-store.ts'
 import type { ToolSearchConfig } from './types.ts'
 
 export const name = 'dsh-wsc'
@@ -35,7 +36,28 @@ export const Config = ToolSearchConfigSchema
  */
 export function apply(ctx: Context, config: ToolSearchConfig): ToolSearchEngine {
   const store = new RuntimeConfigStore(message => ctx.logger.warn(message))
-  const engine = new ToolSearchEngine(ctx, config, store)
+  const services = ctx as unknown as { get(name: string): unknown }
+  const storageDomain = services.get('storageDomain') as StorageDomainLike | undefined
+  const workspaceRegistry = services.get('workspaceRegistry') as WorkspaceRegistryLike | undefined
+  let closed = false
+  const policyStore = storageDomain === undefined
+    ? Promise.resolve(undefined)
+    : openWorkspaceConfigStore(storageDomain).catch(error => {
+        ctx.logger.warn(`dsh-wsc: workspace policy storage unavailable: ${error instanceof Error ? error.message : String(error)}`)
+        return undefined
+      })
+  ctx.effect(() => () => {
+    closed = true
+    void policyStore.then(current => current?.close())
+  }, 'dsh-wsc.workspace-config-close')
+  const workspacePolicy = {
+    residentNames: async (agent: AgentWorkspaceLike | undefined, names: readonly string[]) => {
+      const current = await policyStore
+      if (current === undefined || closed) return []
+      return new StoredWorkspacePolicyProvider(current, workspaceRegistry).residentNames(agent, names)
+    },
+  }
+  const engine = new ToolSearchEngine(ctx, config, store, workspacePolicy)
 
   // Transform the settled assembly last so earlier listeners keep their turn;
   // a later-registered listener inside next() may still override this result.

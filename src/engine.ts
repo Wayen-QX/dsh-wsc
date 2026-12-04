@@ -24,6 +24,7 @@ import type {
   UpdateConfigResult,
 } from './types.ts'
 import { validateGroups } from './groups.ts'
+import type { AgentWorkspaceLike } from './config-store.ts'
 
 /** Extract the last non-empty user text from a session, or `''` when none. */
 function lastUserText(session: Session): string {
@@ -70,6 +71,10 @@ function cwdOf(agent: Agent | undefined): string | undefined {
  */
 type AssemblySurface = PromptPresentation & { tools?: ToolSchema[] }
 
+export interface WorkspacePolicyProvider {
+  residentNames(agent: AgentWorkspaceLike | undefined, names: readonly string[]): Promise<readonly string[]>
+}
+
 export class ToolSearchEngine {
   /** Session id → tool name → last-use sequence (warm set, LRU-bounded). */
   private readonly warm = new Map<string, Map<string, number>>()
@@ -81,6 +86,7 @@ export class ToolSearchEngine {
     private readonly ctx: Context,
     private readonly config: ToolSearchConfig,
     private readonly store: RuntimeConfigStore,
+    private readonly workspacePolicy?: WorkspacePolicyProvider,
   ) {}
 
   /**
@@ -278,7 +284,18 @@ export class ToolSearchEngine {
     transport: readonly string[] = [],
   ): Promise<Set<string>> {
     const preload = await this.preloadNames(agent, entries, runtime)
-    return new Set<string>([...this.config.core, ...(runtime.core ?? []), ...FORCED_EAGER, ...transport, ...this.warmNamesFor(agent), ...preload])
+    const resident = this.workspacePolicy === undefined
+      ? []
+      : await this.workspacePolicy.residentNames(agent as AgentWorkspaceLike, entries.map(entry => entry.name))
+    return new Set<string>([
+      ...this.config.core,
+      ...(runtime.core ?? []),
+      ...FORCED_EAGER,
+      ...transport,
+      ...this.warmNamesFor(agent),
+      ...preload,
+      ...resident,
+    ])
   }
 
   private async preloadNames(agent: Agent | undefined, entries: readonly CatalogEntry[], runtime: RuntimeFileConfig): Promise<string[]> {

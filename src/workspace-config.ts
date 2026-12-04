@@ -1,0 +1,151 @@
+import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
+import { z } from 'zod'
+
+/** The two supported tool exposure policies. */
+export const toolExposureSchema = z.enum(['on-demand', 'resident'])
+export type ToolExposure = z.infer<typeof toolExposureSchema>
+
+/** A stored tool policy keyed by the Host's real registered tool name. */
+export const toolPolicyMapSchema = z.record(z.string(), toolExposureSchema)
+export type ToolPolicyMap = z.infer<typeof toolPolicyMapSchema>
+
+/** Four optional defaults applied only when a new root session is created. */
+export const sessionDefaultsSchema = z.object({
+  model: z.object({ provider: z.string().min(1), model: z.string().min(1) }).optional(),
+  agentPreset: z.string().min(1).optional(),
+  permissionMode: z.string().min(1).optional(),
+  reasoningEffort: z.string().min(1).optional(),
+}).strict()
+export type SessionDefaults = z.infer<typeof sessionDefaultsSchema>
+
+/** Profile-only custom grouping; grouping never changes exposure policy. */
+export const customGroupSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  members: z.array(z.string().min(1)),
+  order: z.number().int().nonnegative(),
+}).strict()
+export type CustomGroup = z.infer<typeof customGroupSchema>
+
+/** Model-side Skill policy; user invocation eligibility remains Host-owned. */
+export const skillPolicyMapSchema = z.record(z.string(), z.boolean())
+export type SkillPolicyMap = z.infer<typeof skillPolicyMapSchema>
+
+/** The Profile-level configuration stored in the domain global slot. */
+export const profileConfigSchema = z.object({
+  schemaVersion: z.literal(1),
+  revision: z.number().int().nonnegative(),
+  tools: toolPolicyMapSchema,
+  defaults: sessionDefaultsSchema,
+  skills: skillPolicyMapSchema,
+  groups: z.array(customGroupSchema),
+}).strict()
+export type ProfileConfig = z.infer<typeof profileConfigSchema>
+
+/** A Workspace overlay. Omitted fields mean "follow Profile". */
+export const workspaceOverrideSchema = z.object({
+  schemaVersion: z.literal(1),
+  workspaceId: z.string().min(1),
+  revision: z.number().int().nonnegative(),
+  tools: toolPolicyMapSchema,
+  defaults: sessionDefaultsSchema,
+  skills: skillPolicyMapSchema,
+}).strict()
+export type WorkspaceOverride = z.infer<typeof workspaceOverrideSchema>
+
+/** Empty initial Profile state: all tools are on-demand by policy default. */
+export const initialProfileConfig: ProfileConfig = {
+  schemaVersion: 1,
+  revision: 0,
+  tools: {},
+  defaults: {},
+  skills: {},
+  groups: [],
+}
+
+/** Versioned durable storage domain for Profile defaults and Workspace overrides. */
+export const workspaceConfigDomain = defineDomain({
+  name: 'dsh_wsc_config',
+  version: 1,
+  global: {
+    schema: profileConfigSchema,
+    initial: initialProfileConfig,
+  },
+  tables: {
+    workspace_overrides: domainTable<string, WorkspaceOverride>(workspaceOverrideSchema),
+  },
+})
+
+export type WorkspaceConfigDomain = typeof workspaceConfigDomain
+
+export type ConfigSource = 'workspace' | 'profile' | 'default'
+
+export interface EffectiveValue<T> {
+  readonly value: T
+  readonly source: ConfigSource
+  readonly explicit: boolean
+}
+
+export interface EffectiveToolPolicy {
+  readonly name: string
+  readonly exposure: ToolExposure
+  readonly source: ConfigSource
+  readonly explicit: boolean
+}
+
+/** Resolve one field with Workspace explicit value taking precedence. */
+export function resolveField<T>(
+  workspace: T | undefined,
+  profile: T | undefined,
+  fallback: T,
+): EffectiveValue<T> {
+  if (workspace !== undefined) return { value: workspace, source: 'workspace', explicit: true }
+  if (profile !== undefined) return { value: profile, source: 'profile', explicit: true }
+  return { value: fallback, source: 'default', explicit: false }
+}
+
+/** Resolve one tool with Workspace → Profile → on-demand precedence. */
+export function resolveToolPolicy(
+  name: string,
+  workspace: WorkspaceOverride | undefined,
+  profile: ProfileConfig,
+): EffectiveToolPolicy {
+  const workspaceValue = workspace?.tools[name]
+  const profileValue = profile.tools[name]
+  const resolved = resolveField<ToolExposure>(workspaceValue, profileValue, 'on-demand')
+  return { name, exposure: resolved.value, source: resolved.source, explicit: resolved.explicit }
+}
+
+/** Resolve a set of tool names without inventing group membership. */
+export function resolveToolPolicies(
+  names: readonly string[],
+  workspace: WorkspaceOverride | undefined,
+  profile: ProfileConfig,
+): EffectiveToolPolicy[] {
+  return names.map(name => resolveToolPolicy(name, workspace, profile))
+}
+
+/** Set or remove one Profile policy without mutating the stored object. */
+export function withProfileToolPolicy(profile: ProfileConfig, name: string, exposure: ToolExposure | undefined): ProfileConfig {
+  const tools = { ...profile.tools }
+  if (exposure === undefined || exposure === 'on-demand') delete tools[name]
+  else tools[name] = exposure
+  return { ...profile, revision: profile.revision + 1, tools }
+}
+
+/** Set or remove one Workspace policy; removal restores Profile follow mode. */
+export function withWorkspaceToolPolicy(
+  workspace: WorkspaceOverride,
+  name: string,
+  exposure: ToolExposure | undefined,
+): WorkspaceOverride {
+  const tools = { ...workspace.tools }
+  if (exposure === undefined) delete tools[name]
+  else tools[name] = exposure
+  return { ...workspace, revision: workspace.revision + 1, tools }
+}
+
+/** Whether a Profile tool can be explicitly overridden to on-demand. */
+export function canOverrideResidentToOnDemand(profileExposure: ToolExposure | undefined): boolean {
+  return profileExposure === 'resident'
+}
