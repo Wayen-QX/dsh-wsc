@@ -16,6 +16,7 @@ import { estimateTokens } from './catalog.ts'
 import { buildGroupedManifest } from './groups.ts'
 import type {
   CatalogEntry,
+  CatalogSource,
   CatalogView,
   RuntimeFileConfig,
   SearchOutcome,
@@ -25,6 +26,7 @@ import type {
 } from './types.ts'
 import { validateGroups } from './groups.ts'
 import type { AgentWorkspaceLike } from './config-store.ts'
+import { SafeRuntimeError, safeDiagnostic, safeErrorMessage, type SafeErrorCode } from './safe-error.ts'
 
 /** Extract the last non-empty user text from a session, or `''` when none. */
 function lastUserText(session: Session): string {
@@ -44,11 +46,6 @@ function lastUserText(session: Session): string {
     }
   }
   return ''
-}
-
-function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message
-  return String(error)
 }
 
 /** The agent behind a scope key, when the runtime supplied one. */
@@ -78,8 +75,12 @@ export interface WorkspacePolicyProvider {
 export class ToolSearchEngine {
   /** Session id → tool name → last-use sequence (warm set, LRU-bounded). */
   private readonly warm = new Map<string, Map<string, number>>()
+  /** Auto mode follows the executor selected for the exact admitted step. */
+  private readonly onDemandSteps = new WeakSet<ResolvedToolSet>()
   /** Sessions whose preload already ran. */
   private readonly preloadedSessions = new Set<string>()
+  /** One warning per Session, effective config object and reason. */
+  private readonly preloadWarnings = new Map<string | undefined, { config: RuntimeFileConfig; codes: Set<SafeErrorCode> }>()
   private warmSeq = 0
 
   constructor(
@@ -87,6 +88,7 @@ export class ToolSearchEngine {
     private readonly config: ToolSearchConfig,
     private readonly store: RuntimeConfigStore,
     private readonly workspacePolicy?: WorkspacePolicyProvider,
+    private readonly sourceOf?: (toolName: string) => CatalogSource | undefined,
   ) {}
 
   /**
@@ -108,20 +110,30 @@ export class ToolSearchEngine {
     // Replacing the table would delete `run_code` from the prompt, so that path
     // keeps the table and slims the declarations instead.
     const ptc = isPtcOnlyAssembly(assembly)
+    const mode = this.config.strictPtcOnDemand
+    if (mode === true && !ptc) throw new Error('dsh-wsc: strictPtcOnDemand requires a strict PTC executor')
+    const strict = ptc && (mode === true || mode === 'auto')
     // From dsh 0.2.1-rc.3 the waterfall receives the presentation alone and the
     // host appends its own tool table afterwards, so a scope without a table of
     // its own keeps the declarations it was given: only the sections and
     // contexts this hook returns are authoritative, and a table rewrite is a
     // silent no-op the plugin must not rely on.
     const ownsTable = Array.isArray(assembly.tools)
+    if (mode === 'auto' && !ptc) return assembly
     const agent = agentOf(scope)
     const runtime = await this.store.resolve(this.config.configScope, cwdOf(agent))
     const groups = runtime.config.groups ?? []
-    const entries = snapshotCatalog(this.ctx.tools.schemas(agent ?? undefined, toolSet), groups)
-    const eager = await this.eagerNames(agent, entries, runtime.config, transportNamesIn(assembly))
+    const entries = snapshotCatalog(this.ctx.tools.schemas(agent ?? undefined, toolSet), groups, this.sourceOf)
+    const bridgeNames = new Set<string>(strict
+      ? BRIDGE_NAMES.filter(name => entries.some(entry => entry.name === name))
+      : BRIDGE_NAMES)
+    // Never synthesize a bridge declaration that the host did not admit.
+    if (strict && bridgeNames.size !== BRIDGE_NAMES.length) throw new Error('dsh-wsc: strictPtcOnDemand requires both admitted discovery tools')
+    if (strict && mode === 'auto' && toolSet !== undefined) this.onDemandSteps.add(toolSet)
+    const eager = await this.eagerNames(agent, entries, runtime.config, strict, transportNamesIn(assembly))
     const deferred = entries.filter(entry => !eager.has(entry.name))
     if (deferred.length === 0) return assembly
-    const forced = this.config.enabled === 'on'
+    const forced = strict || this.config.enabled === 'on'
     if (!forced && entries.length <= this.config.minCatalogSize) return assembly
     const budget = budgetFor(this.config.thresholdPct, this.config.contextWindow, this.config.listingMaxTokens)
     const tier = computeTier({
@@ -133,11 +145,16 @@ export class ToolSearchEngine {
       minCatalogSize: this.config.minCatalogSize,
       forced,
     })
-    const disclosure = computeDisclosure(entries, eager, new Set<string>(BRIDGE_NAMES), tier, ptc ? PTC_MANIFEST_HEADER : undefined)
+    const disclosure = computeDisclosure(entries, eager, bridgeNames, tier, ptc ? PTC_MANIFEST_HEADER : undefined)
     const declared = sdkSchemas(disclosure.tools, name => this.ctx.tools.get(name, agent ?? undefined, toolSet)?.output.schema)
-    if (ptc) return withManifest(await applySdkSection(assembly, declared), disclosure.manifest)
+    const programFormat = (agent?.ctx?.get('ptcRuntime') ?? this.ctx.get('ptcRuntime'))?.programFormat
+    if (ptc) {
+      const slimmed = await applySdkSection(assembly, declared, undefined, programFormat)
+      if (strict && slimmed === assembly) throw new Error('dsh-wsc: strictPtcOnDemand could not render the PTC SDK')
+      return withManifest(slimmed, disclosure.manifest)
+    }
     if (!ownsTable) return assembly
-    return await applySdkSection(applyDisclosure(assembly as PromptAssembly, disclosure), declared)
+    return await applySdkSection(applyDisclosure(assembly as PromptAssembly, disclosure), declared, undefined, programFormat)
   }
 
   /**
@@ -148,13 +165,14 @@ export class ToolSearchEngine {
    * @param query - the model's search query.
    * @param limit - requested result count (clamped to config bounds).
    * @param scope - the calling agent.
+   * @param toolSet - the host's admitted tool set, when called inside a step.
    * @returns matches plus the ranking mode used.
    */
-  async search(query: string, limit: number | undefined, scope: object | undefined): Promise<SearchOutcome> {
+  async search(query: string, limit: number | undefined, scope: object | undefined, toolSet?: ResolvedToolSet): Promise<SearchOutcome> {
     const agent = agentOf(scope)
     const runtime = await this.store.resolve(this.config.configScope, cwdOf(agent))
-    const entries = snapshotCatalog(this.ctx.tools.schemas(agent ?? undefined), runtime.config.groups ?? [])
-    const eager = await this.eagerNames(agent, entries, runtime.config)
+    const entries = snapshotCatalog(this.ctx.tools.schemas(agent ?? undefined, toolSet), runtime.config.groups ?? [], this.sourceOf)
+    const eager = await this.eagerNames(agent, entries, runtime.config, this.strictForStep(toolSet))
     const deferred = entries.filter(entry => !eager.has(entry.name))
     const bounded = Math.min(Math.max(limit ?? this.config.searchDefaultLimit, 1), this.config.maxSearchLimit)
     const matcher = runtime.config.matcher
@@ -172,13 +190,13 @@ export class ToolSearchEngine {
       this.warmTools(agent, matches.map(match => match.name))
       return { matches, mode: 'rerank' }
     } catch (error) {
-      this.ctx.logger.warn(`dsh-wsc: rerank failed, falling back to keyword matching: ${errorMessage(error)}`)
+      this.ctx.logger.warn(`dsh-wsc: rerank failed, falling back to keyword matching: ${safeErrorMessage(error, 'tool-search-failed')}`)
       const matches = keywordSearch(query, deferred, bounded)
       this.warmTools(agent, matches.map(match => match.name))
       return {
         matches,
         mode: 'keyword',
-        hint: `rerank failed (${errorMessage(error)}); fell back to keyword matching`,
+        hint: `rerank failed (${safeErrorMessage(error, 'tool-search-failed')}); fell back to keyword matching`,
       }
     }
   }
@@ -187,22 +205,23 @@ export class ToolSearchEngine {
    * Resolve the full schema of one catalog tool and warm it into the session.
    * @param name - the tool name.
    * @param scope - the calling agent.
-   * @returns the model-facing schema fields, or `undefined` when unknown.
+   * @param toolSet - the host's admitted tool set, when called inside a step.
+   * @returns the model-facing schema fields, or `undefined` when unknown or not admitted.
    */
-  describe(name: string, scope: object | undefined): { name: string; description: string; parameters: ToolSchema['parameters'] } | undefined {
+  describe(name: string, scope: object | undefined, toolSet?: ResolvedToolSet): { name: string; description: string; parameters: ToolSchema['parameters'] } | undefined {
     const agent = agentOf(scope)
-    const entries = snapshotCatalog(this.ctx.tools.schemas(agent ?? undefined), [])
+    const entries = snapshotCatalog(this.ctx.tools.schemas(agent ?? undefined, toolSet), [], this.sourceOf)
     const schema = describeTool(entries, name)
     if (schema !== undefined) this.warmTools(agent, [name])
     return schema
   }
 
   /** The grouped catalog view the setup skill reads to propose grouping. */
-  async catalogView(scope: object | undefined): Promise<CatalogView> {
+  async catalogView(scope: object | undefined, toolSet?: ResolvedToolSet): Promise<CatalogView> {
     const agent = agentOf(scope)
     const runtime = await this.store.resolve(this.config.configScope, cwdOf(agent))
-    const entries = snapshotCatalog(this.ctx.tools.schemas(agent ?? undefined), runtime.config.groups ?? [])
-    const eager = await this.eagerNames(agent, entries, runtime.config)
+    const entries = snapshotCatalog(this.ctx.tools.schemas(agent ?? undefined, toolSet), runtime.config.groups ?? [], this.sourceOf)
+    const eager = await this.eagerNames(agent, entries, runtime.config, this.strictForStep(toolSet))
     const deferredNames = new Set(entries.filter(entry => !eager.has(entry.name)).map(entry => entry.name))
     const loadedNames = new Set(this.warmNamesFor(agent))
     return buildCatalogView(entries, deferredNames, loadedNames)
@@ -220,7 +239,7 @@ export class ToolSearchEngine {
     const target = input.scope ?? current.scope
     if (input.groups !== undefined) {
       const reason = validateGroups(input.groups)
-      if (reason !== undefined) throw new Error(`invalid groups: ${reason}`)
+      if (reason !== undefined) throw new SafeRuntimeError('invalid-groups')
     }
     const next: RuntimeFileConfig = {
       ...current.config,
@@ -229,15 +248,22 @@ export class ToolSearchEngine {
       ...input.preload !== undefined ? { preload: input.preload } : {},
       ...input.core !== undefined ? { core: input.core } : {},
     }
-    const path = await this.store.write(target, cwdOf(agent), next)
+    const path = await this.store.write(target, cwdOf(agent), next).catch(error => {
+      const diagnostic = safeDiagnostic(error, 'config-write-failed')
+      throw new SafeRuntimeError(diagnostic.code, diagnostic.status)
+    })
     this.warm.clear()
     this.preloadedSessions.clear()
+    this.preloadWarnings.clear()
     return {
       path,
       scope: target,
       groups: (next.groups ?? []).map(group => ({ name: group.name, tools: [...(group.tools ?? []), ...(group.prefixes ?? [])] })),
       matcherConfigured: next.matcher !== undefined,
       preloadEnabled: next.preload?.enabled === true,
+      ...(next.preload?.enabled === true && next.matcher === undefined
+        ? { diagnostics: [safeDiagnostic(new SafeRuntimeError('preload-matcher-missing'), 'preload-matcher-missing')] }
+        : {}),
     }
   }
 
@@ -278,16 +304,23 @@ export class ToolSearchEngine {
     return [...(this.warm.get(agent.session.id) ?? new Map<string, number>()).keys()]
   }
 
+  private strictForStep(toolSet?: ResolvedToolSet): boolean {
+    return this.config.strictPtcOnDemand === true || (toolSet !== undefined && this.onDemandSteps.has(toolSet))
+  }
+
   private async eagerNames(
     agent: Agent | undefined,
     entries: readonly CatalogEntry[],
     runtime: RuntimeFileConfig,
+    strict: boolean,
     transport: readonly string[] = [],
   ): Promise<Set<string>> {
-    const preload = await this.preloadNames(agent, entries, runtime)
+    if (strict && runtime.preload?.enabled === true) this.warnPreload(agent, runtime, 'preload-disabled-strict-ptc')
+    const preload = strict ? [] : await this.preloadNames(agent, entries, runtime)
     const resident = this.workspacePolicy === undefined
       ? []
       : await this.workspacePolicy.residentNames(agent as AgentWorkspaceLike, entries.map(entry => entry.name))
+    if (strict) return new Set<string>([...BRIDGE_NAMES, ...this.warmNamesFor(agent), ...resident])
     return new Set<string>([
       ...this.config.core,
       ...(runtime.core ?? []),
@@ -299,9 +332,25 @@ export class ToolSearchEngine {
     ])
   }
 
+  private warnPreload(agent: Agent | undefined, runtime: RuntimeFileConfig, code: SafeErrorCode): void {
+    const sessionId = agent?.session.id
+    let warning = this.preloadWarnings.get(sessionId)
+    if (warning === undefined || warning.config !== runtime) {
+      warning = { config: runtime, codes: new Set() }
+      this.preloadWarnings.set(sessionId, warning)
+    }
+    if (warning.codes.has(code)) return
+    warning.codes.add(code)
+    this.ctx.logger.warn(`dsh-wsc: ${safeErrorMessage(new SafeRuntimeError(code), code)}`)
+  }
+
   private async preloadNames(agent: Agent | undefined, entries: readonly CatalogEntry[], runtime: RuntimeFileConfig): Promise<string[]> {
     const preload = runtime.preload
-    if (preload?.enabled !== true || runtime.matcher === undefined) return []
+    if (preload?.enabled !== true) return []
+    if (runtime.matcher === undefined) {
+      this.warnPreload(agent, runtime, 'preload-matcher-missing')
+      return []
+    }
     const session = agent?.session
     if (session === undefined || this.preloadedSessions.has(session.id)) return []
     const query = lastUserText(session)
@@ -313,7 +362,7 @@ export class ToolSearchEngine {
       this.warmTools(agent, names)
       return names
     } catch (error) {
-      this.ctx.logger.warn(`dsh-wsc: preload failed: ${errorMessage(error)}`)
+      this.ctx.logger.warn(`dsh-wsc: preload failed: ${safeErrorMessage(error, 'matcher-network-error')}`)
       return []
     }
   }

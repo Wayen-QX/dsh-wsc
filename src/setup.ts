@@ -2,6 +2,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { SkillRegistry } from '@deepseek-ai/dsh-skill'
 import type { ToolSearchEngine } from './engine.ts'
+import { registerWscTool } from './catalog.ts'
+import { SafeRuntimeError, safeDiagnostic, safeErrorMessage } from './safe-error.ts'
 import type { PreloadConfig, RerankMatcherConfig, RuntimeScope, ToolGroupSpec, UpdateConfigInput } from './types.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -15,11 +17,6 @@ export const MANAGEMENT_NAMES = ['tool_slimmer_catalog', 'tool_slimmer_update_co
 
 function textRender(_args: unknown, value: unknown): { type: 'text'; text: string }[] {
   return [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }]
-}
-
-function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message
-  return String(error)
 }
 
 /** Shape-validate the update input before it reaches the engine. */
@@ -113,20 +110,20 @@ function arrayOfStrings(value: unknown, where: string): string[] | undefined {
  */
 export function registerManagementTools(ctx: Context, engine: ToolSearchEngine): () => void {
   const disposers = [
-    ctx.tools.register(defineTool({
+    registerWscTool(ctx, defineTool({
       name: 'tool_slimmer_catalog',
       description: 'List the full tool registry catalog (every tool, visible or deferred). Use this to plan tool groups with the user. The model-visible set may be smaller when the bridge is active.',
       parameters: {},
       output: { schema: { type: 'string' }, render: textRender },
       async execute(_args: unknown, exec: ToolRunContext): Promise<string> {
         try {
-          return JSON.stringify(await engine.catalogView(exec.agent))
+          return JSON.stringify(await engine.catalogView(exec.agent, exec.toolSet))
         } catch (error) {
-          return JSON.stringify({ error: errorMessage(error) })
+          return JSON.stringify({ error: safeErrorMessage(error, 'tool-catalog-failed'), code: safeDiagnostic(error, 'tool-catalog-failed').code })
         }
       },
     })),
-    ctx.tools.register(defineTool({
+    registerWscTool(ctx, defineTool({
       name: 'tool_slimmer_update_config',
       description: 'Validate and persist dsh-wsc configuration (groups, rerank matcher, optional preload, extra core tools) to the user or project config file.',
       parameters: {
@@ -166,10 +163,15 @@ export function registerManagementTools(ctx: Context, engine: ToolSearchEngine):
       output: { schema: { type: 'string' }, render: textRender },
       async execute(args: unknown, exec: ToolRunContext): Promise<string> {
         try {
-          const input = validateUpdateInput((args ?? {}) as Record<string, unknown>)
+          let input: UpdateConfigInput
+          try {
+            input = validateUpdateInput((args ?? {}) as Record<string, unknown>)
+          } catch {
+            throw new SafeRuntimeError('invalid-update')
+          }
           return JSON.stringify(await engine.updateConfig(input, exec.agent))
         } catch (error) {
-          return JSON.stringify({ error: errorMessage(error) })
+          return JSON.stringify({ error: safeErrorMessage(error, 'config-write-failed'), code: safeDiagnostic(error, 'config-write-failed').code })
         }
       },
     })),
@@ -188,12 +190,12 @@ Configure the dsh-wsc plugin: group tools conversationally, configure the rerank
 
 ## Workflow
 1. Call \`tool_slimmer_catalog\` to read the current tool registry catalog (names, descriptions, and existing groups). It lists EVERY tool — the model-visible set may be smaller when the bridge is active.
-2. Propose a grouping in the conversation: group tools by domain (git, web, mcp-*, media, data, ...), using exact tool names or shared name prefixes. Keep the number of groups small (5-12) and every tool in at most one group.
+2. Propose a grouping in the conversation: group tools by domain (git, web, mcp-*, media, data, ...), using exact tool names or shared name prefixes. Keep the number of groups small (5-12). Explicit tools entries must not repeat across groups; overlapping prefixes retain declaration-order first-match behavior (an earlier prefix can win over a later exact-name entry). Grouping is neither exposure policy nor verified source attribution.
 3. Present the proposal and ask the user to confirm or adjust. Iterate until the user accepts.
-4. Ask whether the config should be global (user-level) or per-project. When per-project, the config is written to \`.dsh/dsh-wsc.json\` under the current project.
-5. ALWAYS explain and offer the rerank matcher before writing the config: \`tool_search\` ranks with it, and it is required for preload. Describe what it is — an OpenAI-compatible \`/v1/rerank\` endpoint (for example DashScope compatible-mode with \`qwen3-reranker\`) — and ask the user for \`endpoint\`, \`apiKey\`, and \`model\`. If they cannot provide one now, proceed without it: \`tool_search\` then uses the built-in keyword fallback (exact-name and token matches), which works but ranks less well.
-6. If the user wants preload, set \`preload: { enabled: true, topK: 5 }\` and confirm the matcher is configured (preload without a matcher stays inactive).
-7. Write the confirmed configuration with \`tool_slimmer_update_config\` (groups, optional matcher, optional preload), then confirm the written path and the returned summary with the user. Mention that searched/described/called tools are automatically injected into the context for later turns.`
+4. Ask whether the config should be global (user-level) or per-project. Non-sensitive project settings use \`.dsh/dsh-wsc.json\`. BREAKING: a final project candidate containing matcher.apiKey is rejected before writing, including implicit copies from current settings. Keep the apiKey schema field; never silently remove it, replace it with an empty placeholder, switch scope, or migrate credentials. Existing user and legacy project reads remain compatible; historical keys are not automatically cleaned up.
+5. ALWAYS explain and offer the rerank matcher before writing the config: \`tool_search\` ranks with it, and it is required for preload. Describe what it is — an OpenAI-compatible \`/v1/rerank\` endpoint (for example DashScope compatible-mode with \`qwen3-reranker\`) — and explain the existing \`endpoint\`, \`apiKey\`, and \`model\` fields. Do not ask the user to paste real keys into chat; let them configure credentials privately in the compatible user-level configuration. Project candidates containing a key are rejected, not rewritten. If they cannot configure one now, proceed without it: \`tool_search\` then uses the built-in keyword fallback (exact-name and token matches), which works but ranks less well.
+6. Explain optional semantic preload before enabling it. It stays inactive without a matcher and is skipped in strict PTC even when configured. Non-strict eligible preload sends the last available user text block; explicit search sends query plus tool names/descriptions/groups to the configured HTTP service. Obtain the user's configuration choice without printing credentials. Report safe diagnostics; preloadEnabled records intent, not active execution.
+7. Write the confirmed configuration with \`tool_slimmer_update_config\` (groups, optional matcher, optional preload), then confirm the written path and the returned summary with the user. Mention that discovered tools are considered at the next safe step, not authorized or executed by warming. Do not claim Workspace Web binding, Skill loading/hiding, new-session defaults application, Native on-demand, or plugin/MCP server disabling: current Web writes Profile policy, Skills are read-only, and session defaults are not connected.`
 
 /**
  * Register the bundled onboarding skill so the model can run conversational

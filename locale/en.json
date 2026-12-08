@@ -1,7 +1,6 @@
 {
   "meta": {
-    "title": "DSH Workspace Control",
-    "description": "Manage on-demand tool exposure, workspace defaults, and Skill visibility for DSH.",
-    "detail": "docs/DETAIL.md"
+    "title": "DSH workspace control",
+    "description": "Adds PTC on-demand tool exposure, workspace defaults, and a read-only Skill list to DSH. In the PTC preset, business tools stay out of the first request until a search or describe, which cut the first-request surface from 29,638 to 7,654 tokens in live testing; Standard (Native) sessions cannot reduce exposure in DSH 0.2.2-rc.5 because the Host re-attaches provider tool declarations after the prompt waterfall, so choose the PTC preset for token savings. Tool policy, Skills, and diagnostics live under Settings → Workspace control; the composer status line expands a short resident-tool list. Turning the plugin off removes the search bridge and the settings page; approvals and guards stay with the Host. An optional rerank matcher sends search queries and tool metadata to the configured endpoint."
   }
 }

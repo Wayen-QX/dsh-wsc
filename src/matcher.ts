@@ -1,4 +1,5 @@
 import type { CatalogEntry, RerankMatcherConfig, SearchMatch } from './types.ts'
+import { SafeRuntimeError } from './safe-error.ts'
 
 /** One scored hit from a rerank response. */
 export interface RerankHit {
@@ -29,32 +30,51 @@ export async function rerank(
 ): Promise<RerankHit[]> {
   if (documents.length === 0) return []
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  let timedOut = false
+  const timer = setTimeout(() => { timedOut = true; controller.abort() }, timeoutMs)
   try {
-    const response = await fetch(matcher.endpoint, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${matcher.apiKey}`,
-      },
-      body: JSON.stringify({
-        model: matcher.model,
-        query,
-        documents,
-        ...matcher.topN !== undefined ? { top_n: matcher.topN } : {},
-      }),
-      signal: controller.signal,
-    })
-    if (!response.ok) {
-      const detail = await response.text().catch(() => '')
-      throw new Error(`rerank HTTP ${response.status}: ${detail.slice(0, 300)}`)
+    let response: Response
+    try {
+      response = await fetch(matcher.endpoint, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${matcher.apiKey}`,
+        },
+        body: JSON.stringify({
+          model: matcher.model,
+          query,
+          documents,
+          ...matcher.topN !== undefined ? { top_n: matcher.topN } : {},
+        }),
+        signal: controller.signal,
+      })
+    } catch {
+      throw new SafeRuntimeError(timedOut ? 'matcher-timeout' : 'matcher-network-error')
     }
-    const data = (await response.json()) as RerankResponse
-    const hits = (data.results ?? [])
-      .filter((result): result is { index: number; relevance_score?: number } => typeof result.index === 'number')
-      .map(result => ({ index: result.index, score: result.relevance_score ?? 0 }))
+    if (timedOut) throw new SafeRuntimeError('matcher-timeout')
+    if (!response || typeof response.ok !== 'boolean') throw new SafeRuntimeError('matcher-invalid-response')
+    if (!response.ok) {
+      // Never read an error body: it may echo the API key, query, or server internals.
+      throw new SafeRuntimeError('matcher-http-error', response.status)
+    }
+    let data: unknown
+    try {
+      data = await response.json()
+    } catch {
+      throw new SafeRuntimeError(timedOut ? 'matcher-timeout' : 'matcher-invalid-response')
+    }
+    if (timedOut) throw new SafeRuntimeError('matcher-timeout')
+    if (data === null || typeof data !== 'object' || !('results' in data) || !Array.isArray(data.results)) {
+      throw new SafeRuntimeError('matcher-invalid-response')
+    }
+    return (data.results as unknown[])
+      .filter((result): result is { index: number; relevance_score?: unknown } => result !== null
+        && typeof result === 'object' && 'index' in result
+        && typeof result.index === 'number' && Number.isInteger(result.index) && result.index >= 0)
+      .map(result => ({ index: result.index, score: typeof result.relevance_score === 'number'
+        && Number.isFinite(result.relevance_score) ? result.relevance_score : 0 }))
       .sort((a, b) => b.score - a.score)
-    return hits
   } finally {
     clearTimeout(timer)
   }

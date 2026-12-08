@@ -1,4 +1,5 @@
 import type { ToolSchema } from '@deepseek-ai/dsh-llm'
+import type { RuntimeDiagnostic } from './safe-error.ts'
 
 /** Where the runtime config file lives: user-global or per-project. */
 export type RuntimeScope = 'user' | 'project'
@@ -43,6 +44,8 @@ export interface RuntimeFileConfig {
 /** Static engine tuning from cordis.yml (restart to change). */
 export interface ToolSearchConfig {
   enabled: EnableMode
+  /** Auto applies to strict PTC steps only; true requires PTC and a WSC-owned bridge. */
+  strictPtcOnDemand?: boolean | 'auto'
   thresholdPct: number
   listingMaxTokens: number
   contextWindow: number
@@ -53,6 +56,8 @@ export interface ToolSearchConfig {
   core: string[]
   matcherTimeoutMs: number
   maxWarmTools: number
+  /** Where tool-source attribution comes from: observed registration, or off. */
+  sourceAttribution?: 'auto' | 'off'
 }
 
 /** How a search was ranked: the configured rerank model, or the keyword fallback. */
@@ -130,5 +135,7 @@ export interface UpdateConfigResult {
   readonly scope: RuntimeScope
   readonly groups: readonly { readonly name: string; readonly tools: readonly string[] }[]
   readonly matcherConfigured: boolean
+  /** Configuration intent, not proof that preload is active on the current path. */
   readonly preloadEnabled: boolean
+  readonly diagnostics?: readonly RuntimeDiagnostic[]
 }

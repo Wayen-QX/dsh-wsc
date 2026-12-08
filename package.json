@@ -1,7 +1,7 @@
 {
   "name": "dsh-wsc",
   "version": "0.1.0",
-  "description": "DSH Workspace Control: on-demand tool exposure and workspace defaults",
+  "description": "DSH workspace control: PTC on-demand tool exposure, workspace defaults, and a read-only Skill list",
   "author": "Wayen-QX",
   "repository": {
     "type": "git",
@@ -16,7 +16,6 @@
       "default": "./lib/index.js"
     },
     "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.svg",
     "./client": "./client.js",
     "./gateway": {
       "types": "./lib/gateway.d.ts",
@@ -25,11 +24,12 @@
     "./package.json": "./package.json"
   },
   "files": [
+    "README.en.md",
+    "README.md",
     "lib",
     "cordis.patch.yml",
     "locale/*.json",
     "docs",
-    "icon.svg",
     "client.js",
     "LICENSE",
     "NOTICE"
@@ -45,8 +45,7 @@
       "immediately": true,
       "inject": [
         "@deepseek-ai/dsh-client-ui-conversation",
-        "@deepseek-ai/dsh-client-ui-session",
-        "@deepseek-ai/dsh-api-remotes"
+        "@deepseek-ai/dsh-client-ui-settings"
       ]
     }
   },

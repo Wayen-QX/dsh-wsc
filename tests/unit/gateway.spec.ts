@@ -1,0 +1,188 @@
+import { Context } from '@deepseek-ai/cordis'
+import { describe, expect, it, vi } from 'vitest'
+import { createMemoryWorkspaceConfigDomain, WorkspaceConfigStore } from '../../src/config-store.ts'
+import { DshWscGateway, type WscSessionState } from '../../src/gateway.ts'
+import { SessionStateUnavailable } from '../../src/session-state.ts'
+import { RuntimeConfigStore } from '../../src/config.ts'
+import { UNKNOWN_CATALOG_SOURCE, type CatalogSource } from '../../src/types.ts'
+
+const fixtureTool = 'wsc_fixture_tool'
+const row = (name: string, source: CatalogSource = UNKNOWN_CATALOG_SOURCE) => ({ name, description: 'Fixture tool', source })
+const plugin = (id: string): CatalogSource => ({ kind: 'plugin', id, label: 'Shared display name', confidence: 'verified' })
+const sample = () => [row('alpha', plugin('first')), row('beta', plugin('first')), row('other', plugin('second')), row('unattributed')]
+
+function fixture(storage = true, rows = [row(fixtureTool)], sessionState?: (sessionId: string, signal: AbortSignal) => Promise<WscSessionState | undefined>) {
+  const store = new WorkspaceConfigStore(createMemoryWorkspaceConfigDomain())
+  const save = vi.spyOn(store, 'saveProfile')
+  const gateway = new DshWscGateway(new Context(), {
+    store: async () => storage ? store : undefined,
+    catalog: () => rows,
+    ...(sessionState ? { sessionState } : {}),
+  })
+  const call = (payload: unknown) => gateway.handleRequest(new Request('http://localhost/api/dsh-wsc', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+  }))
+  return { store, save, call }
+}
+
+const write = { method: 'setToolPolicy', name: fixtureTool, exposure: 'resident', revision: 0 }
+
+describe('Workspace Control Host RPC', () => {
+  it('reads the persisted Profile, sets a policy and resets it through the same store', async () => {
+    const { store, call } = fixture()
+    const before = await call({ method: 'snapshot' })
+    expect(before.headers.get('cache-control')).toBe('no-store')
+    expect(await before.json()).toMatchObject({ ok: true, value: { profile: { revision: 0 }, tools: [{ name: fixtureTool, exposure: 'on-demand' }] } })
+    expect(await (await call(write)).json()).toMatchObject({ ok: true })
+    expect(store.profile()).toMatchObject({ revision: 1, tools: { [fixtureTool]: 'resident' } })
+    expect(await (await call({ method: 'snapshot' })).json()).toMatchObject({ ok: true, value: { profile: { revision: 1 }, tools: [{ exposure: 'resident' }] } })
+    const reset = await call({ method: 'resetToolPolicy', name: fixtureTool, revision: 1 })
+    expect(await reset.json()).toMatchObject({ ok: true })
+    expect(store.profile()).toMatchObject({ revision: 2, tools: {} })
+  })
+
+  it('rejects illegal fields, methods and unknown tools without persisting them', async () => {
+    const { store, call } = fixture()
+    expect((await call({ ...write, workspaceId: 'another-workspace' })).status).toBe(400)
+    expect((await call({ ...write, exposure: 'arbitrary' })).status).toBe(400)
+    expect((await call({ method: 'constructor' })).status).toBe(400)
+    expect((await call({ ...write, name: 'not-in-the-catalog' })).status).toBe(404)
+    expect(store.profile().revision).toBe(0)
+  })
+
+  it('rejects a racing write from the same revision', async () => {
+    const { store, call } = fixture()
+    const responses = await Promise.all([call(write), call(write)])
+    expect(responses.map(response => response.status).sort()).toEqual([200, 409])
+    const conflict = responses.find(response => response.status === 409)
+    expect(await conflict?.json()).toMatchObject({ ok: false, code: 'revision-conflict' })
+    expect(store.profile().revision).toBe(1)
+  })
+
+  it('groups by verified identity rather than label and marks session load state unavailable', async () => {
+    const { call } = fixture(true, [
+      ...sample(), row('host_tool', { kind: 'host', confidence: 'verified' }),
+      row('server_tool', { kind: 'mcp', id: 'server-a', confidence: 'verified' }),
+      row('unproven_plugin', { ...plugin('first'), confidence: 'unknown' }),
+      row('plugin_without_id', { kind: 'plugin', confidence: 'verified' }),
+    ])
+    const reply = await (await call({ method: 'snapshot' })).json()
+    const { sourceBlocks, tools, workspace } = reply.value
+    expect(workspace).toBeNull()
+    expect(sourceBlocks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'plugin:first', kind: 'plugin', names: ['alpha', 'beta'], exposure: 'on-demand' }),
+      expect.objectContaining({ id: 'plugin:second', kind: 'plugin', names: ['other'] }),
+      expect.objectContaining({ id: 'host', kind: 'host', names: ['host_tool'] }),
+      expect.objectContaining({ id: 'mcp:server-a', kind: 'mcp', names: ['server_tool'] }),
+      expect.objectContaining({ id: 'unknown', kind: 'unknown', names: ['plugin_without_id', 'unattributed', 'unproven_plugin'] }),
+    ]))
+    expect(tools.find((tool: { name: string }) => tool.name === 'unproven_plugin').source.kind).toBe('unknown')
+    expect(tools[0]).toMatchObject({ sourceBlockId: 'plugin:first', loadState: 'unavailable', sourceLayer: 'default' })
+    expect(tools[0]).not.toHaveProperty('loaded')
+  })
+
+  const batch = { method: 'setSourceToolPolicy', sourceBlockId: 'plugin:first', names: ['beta', 'alpha'], exposure: 'resident', revision: 0 }
+
+  it('applies the whole source block in one write, reports mixed policy and can restore the defaults', async () => {
+    const { store, save, call } = fixture(true, sample())
+    expect(await (await call({ ...write, name: 'alpha' })).json()).toEqual({ ok: true })
+    const before = await (await call({ method: 'snapshot' })).json()
+    expect(before.value.sourceBlocks).toContainEqual(expect.objectContaining({ id: 'plugin:first', exposure: 'mixed' }))
+    save.mockClear()
+    expect(await (await call({ ...batch, revision: 1 })).json()).toEqual({ ok: true, revision: 2, changedCount: 1 })
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(store.profile().tools).toEqual({ alpha: 'resident', beta: 'resident' })
+    expect(await (await call({ ...batch, revision: 2 })).json()).toEqual({ ok: true, revision: 2, changedCount: 0 })
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(await (await call({ ...batch, exposure: 'on-demand', revision: 2 })).json()).toEqual({ ok: true, revision: 3, changedCount: 2 })
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(store.profile().tools).toEqual({})
+  })
+
+  it('rejects a partial, stale, moved, or forged block selection without saving any member', async () => {
+    const rows = sample()
+    const { save, call, store } = fixture(true, rows)
+    for (const invalid of [
+      { ...batch, names: [] }, { ...batch, names: ['alpha', 'alpha'] },
+      { ...batch, names: ['alpha', 'constructor'] }, { ...batch, workspaceId: 'wrong-scope' },
+    ]) expect((await call(invalid)).status).toBe(400)
+    for (const wrong of [
+      { ...batch, names: ['alpha'] }, { ...batch, names: ['alpha', 'other'] },
+      { ...batch, sourceBlockId: 'plugin:missing' },
+    ]) {
+      const reply = await call(wrong)
+      expect(reply.status).toBe(409)
+      expect(await reply.json()).toEqual({ ok: false, code: 'source-block-changed' })
+    }
+    const stale = await call({ ...batch, revision: 1 })
+    expect(stale.status).toBe(409)
+    expect(await stale.json()).toEqual({ ok: false, code: 'revision-conflict' })
+    rows.push(row('late_tool', plugin('first')))
+    const changed = await call(batch)
+    expect(changed.status).toBe(409)
+    expect(await changed.json()).toEqual({ ok: false, code: 'source-block-changed' })
+    expect(save).not.toHaveBeenCalled()
+    expect(store.profile()).toMatchObject({ revision: 0, tools: {} })
+  })
+
+  it('preserves Profile snapshots and isolates read-only Session observation by requested id', async () => {
+    const lookup = vi.fn(async (sessionId: string): Promise<WscSessionState | undefined> => sessionId === 'known'
+      ? { sessionId, request: { status: 'observed', directNames: ['run_code'], asOfSeq: 9 }, warm: { status: 'observed', names: [fixtureTool] }, sdk: { status: 'unavailable' } }
+      : undefined)
+    const { call, save } = fixture(true, [row(fixtureTool)], lookup)
+    expect((await (await call({ method: 'snapshot' })).json() as { value: { session?: unknown } }).value.session).toBeUndefined()
+    const observed = await call({ method: 'snapshot', sessionId: 'known' })
+    expect(observed.status).toBe(200)
+    expect(await observed.json()).toMatchObject({ ok: true, value: { session: { sessionId: 'known', request: { directNames: ['run_code'] }, warm: { names: [fixtureTool] }, sdk: { status: 'unavailable' } } } })
+    expect((await call({ method: 'snapshot', sessionId: 'other' })).status).toBe(404)
+    expect(await (await call({ method: 'snapshot', sessionId: 'other' })).json()).toEqual({ ok: false, code: 'session-not-found' })
+    expect((await call({ method: 'snapshot', sessionId: '' })).status).toBe(400)
+    expect((await call({ method: 'snapshot', sessionId: 'known', extra: true })).status).toBe(400)
+    expect(lookup.mock.calls.map(args => args[0])).toEqual(['known', 'other', 'other'])
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('does not consult or expose runtime matcher credentials in Profile or Session snapshots', async () => {
+    const secret = 'fixture-private-matcher-key'
+    const runtime = vi.spyOn(RuntimeConfigStore.prototype, 'resolve').mockResolvedValue({
+      scope: 'user', path: 'fixture-only', config: { matcher: { endpoint: 'https://private.invalid', apiKey: secret, model: 'fixture' } },
+    })
+    try {
+      const { call } = fixture(true, [row(fixtureTool)], async sessionId => ({
+        sessionId, request: { status: 'observed', directNames: ['run_code'], asOfSeq: 1 },
+        warm: { status: 'unavailable', names: [] }, sdk: { status: 'unavailable' },
+      }))
+      for (const action of [{ method: 'snapshot' }, { method: 'snapshot', sessionId: 'fixture-session' }]) {
+        const response = await call(action)
+        expect(response.status).toBe(200)
+        const body = await response.json()
+        expect(body.value).toHaveProperty('profile')
+        expect(JSON.stringify(body)).not.toMatch(/fixture-private-matcher-key|apiKey|matcher|authorization|private\.invalid/i)
+      }
+      expect(runtime).not.toHaveBeenCalled()
+    } finally {
+      runtime.mockRestore()
+    }
+  })
+
+  it('does not fabricate Session status when the observer is unavailable', async () => {
+    const { call } = fixture()
+    const response = await call({ method: 'snapshot', sessionId: 'known' })
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({ ok: false, code: 'session-state-unavailable' })
+  })
+
+  it('returns a distinct error when the optional Session query service is absent', async () => {
+    const { call } = fixture(true, [row(fixtureTool)], async () => { throw new SessionStateUnavailable('not mounted') })
+    const response = await call({ method: 'snapshot', sessionId: 'known' })
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({ ok: false, code: 'session-state-unavailable' })
+  })
+
+  it('does not fabricate a default snapshot when durable storage is unavailable', async () => {
+    const { call } = fixture(false)
+    const response = await call({ method: 'snapshot' })
+    expect(response.status).toBe(503)
+    expect(await response.json()).toMatchObject({ ok: false, code: 'storage-unavailable' })
+  })
+})

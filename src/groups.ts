@@ -4,8 +4,8 @@ import type { CatalogEntry, ToolGroupSpec } from './types.ts'
 export const FORCED_EAGER = ['tool_search', 'tool_describe', 'tool_slimmer_catalog', 'tool_slimmer_update_config', 'skill'] as const
 
 /**
- * Resolve the group a tool belongs to: first exact-name match, then first
- * prefix match, in declaration order.
+ * Resolve a tool's group in declaration order: each group's exact names and
+ * prefixes are checked before moving to the next group; the first match wins.
  * @param toolName - the registered tool name.
  * @param groups - the configured groups (may be empty).
  * @returns the owning group name, or `undefined` when ungrouped.
@@ -26,6 +26,7 @@ export function groupFor(toolName: string, groups: readonly ToolGroupSpec[]): st
  */
 export function validateGroups(groups: readonly ToolGroupSpec[]): string | undefined {
   const names = new Set<string>()
+  const toolOwners = new Map<string, string>()
   for (const group of groups) {
     if (typeof group.name !== 'string' || group.name.trim() === '') {
       return 'every group needs a non-empty name'
@@ -43,6 +44,9 @@ export function validateGroups(groups: readonly ToolGroupSpec[]): string | undef
       if (typeof tool !== 'string' || tool.trim() === '') {
         return `group "${group.name}" contains an empty tool name`
       }
+      const owner = toolOwners.get(tool)
+      if (owner !== undefined && owner !== group.name) return 'a tool is explicitly listed in more than one group'
+      toolOwners.set(tool, group.name)
     }
     for (const prefix of prefixes) {
       if (typeof prefix !== 'string' || prefix.trim() === '') {

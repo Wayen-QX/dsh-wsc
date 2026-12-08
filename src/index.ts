@@ -17,10 +17,13 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { RuntimeConfigStore, ToolSearchConfigSchema } from './config.ts'
 import { ToolSearchEngine } from './engine.ts'
-import { registerBridgeTools, type BridgeDeps } from './bridge.ts'
+import { BRIDGE_NAMES, registerBridgeTools, type BridgeDeps } from './bridge.ts'
 import { registerManagementTools, registerSetupSkill } from './setup.ts'
-import { openWorkspaceConfigStore, StoredWorkspacePolicyProvider, type AgentWorkspaceLike, type StorageDomainLike, type WorkspaceRegistryLike } from './config-store.ts'
+import { openWorkspaceConfigStore, StoredWorkspacePolicyProvider, type AgentWorkspaceLike, type StorageDomainLike, type WorkspaceConfigStore, type WorkspaceRegistryLike } from './config-store.ts'
 import { DshWscGateway } from './gateway.ts'
+import { unionToolCatalog } from './catalog.ts'
+import { installSourceAttribution } from './source-attribution.ts'
+import { readWscSessionState } from './session-state.ts'
 import type { ToolSearchConfig } from './types.ts'
 
 export const name = 'dsh-wsc'
@@ -36,37 +39,62 @@ export const Config = ToolSearchConfigSchema
  * @returns the engine instance (usable by the runtime and tests).
  */
 export function apply(ctx: Context, config: ToolSearchConfig): ToolSearchEngine {
+  const existingSearchBridge = BRIDGE_NAMES.some(name => ctx.tools.get(name) !== undefined)
+  if (config.strictPtcOnDemand === true && existingSearchBridge) {
+    throw new Error('dsh-wsc: strictPtcOnDemand requires WSC to be the only tool search bridge in this composition')
+  }
+  if (config.strictPtcOnDemand === true && config.enabled === 'off') {
+    throw new Error('dsh-wsc: strictPtcOnDemand cannot be enabled with disclosure off')
+  }
   const store = new RuntimeConfigStore(message => ctx.logger.warn(message))
   const services = ctx as unknown as { get(name: string): unknown }
-  const storageDomain = services.get('storageDomain') as StorageDomainLike | undefined
-  const workspaceRegistry = services.get('workspaceRegistry') as WorkspaceRegistryLike | undefined
-  let closed = false
-  const policyStore = storageDomain === undefined
-    ? Promise.resolve(undefined)
-    : openWorkspaceConfigStore(storageDomain).catch(error => {
-        ctx.logger.warn(`dsh-wsc: workspace policy storage unavailable: ${error instanceof Error ? error.message : String(error)}`)
-        return undefined
-      })
-  ctx.effect(() => () => {
-    closed = true
-    void policyStore.then(current => current?.close())
-  }, 'dsh-wsc.workspace-config-close')
+  // The domain facility allows one open handle per name. The engine and Web
+  // gateway must share this activation-owned store, including its lifecycle.
+  let policyStore: Promise<WorkspaceConfigStore | undefined> | undefined
+  const getPolicyStore = () => policyStore ?? Promise.resolve(undefined)
+  ctx.inject(['storageDomain'], storageCtx => {
+    const domain = storageCtx.get('storageDomain') as StorageDomainLike
+    const opened = openWorkspaceConfigStore(domain).catch(error => {
+      ctx.logger.warn(`dsh-wsc: workspace policy storage unavailable: ${error instanceof Error ? error.message : String(error)}`)
+      return undefined
+    })
+    policyStore = opened
+    storageCtx.effect(() => async () => {
+      if (policyStore === opened) policyStore = undefined
+      await (await opened)?.close()
+    }, 'dsh-wsc.workspace-config-close')
+  })
   const workspacePolicy = {
     residentNames: async (agent: AgentWorkspaceLike | undefined, names: readonly string[]) => {
-      const current = await policyStore
-      if (current === undefined || closed) return []
+      const pending = getPolicyStore()
+      const current = await pending
+      if (current === undefined || policyStore !== pending) return []
+      const workspaceRegistry = services.get('workspaceRegistry') as WorkspaceRegistryLike | undefined
       return new StoredWorkspacePolicyProvider(current, workspaceRegistry).residentNames(agent, names)
     },
   }
-  const engine = new ToolSearchEngine(ctx, config, store, workspacePolicy)
-  ctx.plugin(DshWscGateway, { engine })
+  const attribution = installSourceAttribution(ctx, config.sourceAttribution !== 'off')
+  ctx.effect(() => () => attribution.dispose(), 'dsh-wsc.source-attribution')
+  const sourceOf = (toolName: string) => attribution.sourceOf(toolName)
+  const liveAgentScopes = () => {
+    const agents = services.get('agents') as { list?: () => readonly object[] } | undefined
+    try {
+      return agents?.list?.() ?? []
+    } catch {
+      return []
+    }
+  }
+  const engine = new ToolSearchEngine(ctx, config, store, workspacePolicy, sourceOf)
+  ctx.plugin(DshWscGateway, {
+    catalog: () => unionToolCatalog(ctx.tools, liveAgentScopes(), sourceOf), store: getPolicyStore,
+    sessionState: (sessionId: string, signal: AbortSignal) => readWscSessionState(services, agent => engine.warmNamesFor(agent), sessionId, signal),
+  })
 
   // dsh-tool-search may already be mounted in a profile. Its global bridge
   // names are not replaceable in-place, so keep WSC's UI/config gateway alive
   // and let the existing search plugin own the shared search surface.
-  const existingSearchBridge = ctx.tools.get('tool_search') !== undefined
   if (existingSearchBridge) {
-    ctx.logger.warn('dsh-wsc: existing tool_search detected; using UI/config coexistence mode')
+    ctx.logger.warn('dsh-wsc: existing tool discovery bridge detected; using UI/config coexistence mode')
     return engine
   }
 
@@ -79,8 +107,8 @@ export function apply(ctx: Context, config: ToolSearchConfig): ToolSearchEngine 
   })
 
   const deps: BridgeDeps = {
-    search: (query, limit, agent) => engine.search(query, limit, agent),
-    describe: (name, agent) => engine.describe(name, agent),
+    search: (query, limit, agent, toolSet) => engine.search(query, limit, agent, toolSet),
+    describe: (name, agent, toolSet) => engine.describe(name, agent, toolSet),
     warm: (names, agent) => engine.warmTools(agent, names),
   }
   registerBridgeTools(ctx, deps)

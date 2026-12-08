@@ -8,6 +8,7 @@
  */
 
 import type { ToolSchema } from '@deepseek-ai/dsh-llm'
+import type { PtcProgramFormat } from '@deepseek-ai/dsh-ptc-runtime'
 import type { PromptPresentation } from '@deepseek-ai/dsh-system-prompt'
 
 /** The `dsh-tools` prompt section carrying the generated PTC declarations. */
@@ -29,7 +30,7 @@ export type SdkSchema = ToolSchema & { readonly output: unknown }
 export type SdkOutput = SdkSchema['output']
 
 /** One PTC code generator: the TypeScript or the Python `tools:sdk` renderer. */
-export type SdkRenderer = (schemas: readonly SdkSchema[]) => string
+export type SdkRenderer = (schemas: readonly SdkSchema[], programFormat?: PtcProgramFormat) => string
 
 /** The part of a harness package that renders `tools:sdk` text. */
 export type SdkRenderers = {
@@ -109,6 +110,7 @@ export function sdkSchemas(
  * @param assembly - the settled assembly from the waterfall chain.
  * @param schemas - the declarations the section should carry.
  * @param renderers - the generators to use, defaulting to this harness's own.
+ * @param programFormat - the active runtime's source format, when known.
  * @returns the assembly with the rewritten section, or the same assembly when
  * the section is absent or its generator is unknown.
  */
@@ -116,12 +118,13 @@ export async function applySdkSection<T extends PromptPresentation>(
   assembly: T,
   schemas: readonly SdkSchema[],
   renderers?: SdkRenderers,
+  programFormat?: PtcProgramFormat,
 ): Promise<T> {
   const section = assembly.sections.find(entry => entry.name === SDK_SECTION)
   if (section === undefined) return assembly
   const renderer = rendererFor(section.text, renderers ?? await loadSdkRenderers())
   if (renderer === undefined) return assembly
-  const text = renderer(schemas)
+  const text = renderer(schemas, programFormat)
   return {
     ...assembly,
     sections: assembly.sections.map(entry => (entry.name === SDK_SECTION ? { ...entry, text } : entry)),

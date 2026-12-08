@@ -1,6 +1,77 @@
+import type { Context } from '@deepseek-ai/cordis'
 import type { ToolSchema } from '@deepseek-ai/dsh-llm'
+import type { ToolDefinition, ToolsService } from '@deepseek-ai/dsh-tools'
 import { UNKNOWN_CATALOG_SOURCE, type CatalogEntry, type CatalogSource, type CatalogView, type ToolGroupSpec } from './types.ts'
 import { groupFor } from './groups.ts'
+
+export type ProfileToolCatalogRow = Pick<CatalogView['tools'][number], 'name' | 'description' | 'source'>
+
+const ownDefinitions = new WeakSet<ToolDefinition>()
+const wscSource = { kind: 'plugin', id: 'dsh-wsc', label: 'dsh-wsc', confidence: 'verified' } as const satisfies CatalogSource
+
+export function registerWscTool(ctx: Context, definition: ToolDefinition): () => void {
+  const dispose = ctx.tools.register(definition)
+  ownDefinitions.add(definition)
+  return dispose
+}
+
+/** Read the global registry, not an assembled request or a session's warm set. */
+export function catalogSourceOf(
+  definition: ToolDefinition,
+  sourceOf?: (toolName: string) => CatalogSource | undefined,
+): CatalogSource {
+  // The Host exposes no owner metadata; WSC's own definitions are known by
+  // identity, and every other owner comes from observed registration only.
+  return ownDefinitions.has(definition) ? wscSource : sourceOf?.(definition.name) ?? UNKNOWN_CATALOG_SOURCE
+}
+
+/** One setup-facing row, with the same source rules as the Web catalog. */
+export function catalogRow(
+  definition: ToolDefinition,
+  sourceOf?: (toolName: string) => CatalogSource | undefined,
+): ProfileToolCatalogRow {
+  return { name: definition.name, description: definition.description ?? '', source: catalogSourceOf(definition, sourceOf) }
+}
+
+export function profileToolCatalog(
+  tools: Pick<ToolsService, 'definitions'>,
+  sourceOf?: (toolName: string) => CatalogSource | undefined,
+): ProfileToolCatalogRow[] {
+  return tools.definitions().map(definition => catalogRow(definition, sourceOf))
+}
+
+/**
+ * The registry's global view omits tools that plugins register in an Agent or
+ * preset scope. The management catalog must include those tools too: they are
+ * callable (and policy targets) in their owning scopes, so the union of the
+ * global view and every live Agent scope is the complete management surface.
+ * @param tools - the tool registry.
+ * @param scopes - live Agent contexts to include.
+ * @param sourceOf - observed source attribution.
+ * @returns unique rows, global view first.
+ */
+export function unionToolCatalog(
+  tools: Pick<ToolsService, 'definitions'>,
+  scopes: readonly object[],
+  sourceOf?: (toolName: string) => CatalogSource | undefined,
+): ProfileToolCatalogRow[] {
+  const rows = profileToolCatalog(tools, sourceOf)
+  const seen = new Set(rows.map(row => row.name))
+  for (const scope of scopes) {
+    let definitions: readonly ToolDefinition[]
+    try {
+      definitions = tools.definitions(scope as never)
+    } catch {
+      continue
+    }
+    for (const definition of definitions) {
+      if (seen.has(definition.name)) continue
+      seen.add(definition.name)
+      rows.push(catalogRow(definition, sourceOf))
+    }
+  }
+  return rows
+}
 
 /**
  * Estimate the token cost of manifest text. Conservative upper bound: CJK

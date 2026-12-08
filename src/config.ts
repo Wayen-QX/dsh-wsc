@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path'
 import z from '@deepseek-ai/schemastery'
 import type { ConfigScope, PreloadConfig, RerankMatcherConfig, RuntimeFileConfig, RuntimeScope, ToolSearchConfig } from './types.ts'
 import { validateGroups } from './groups.ts'
+import { SafeRuntimeError, safeErrorMessage } from './safe-error.ts'
 
 export const RUNTIME_FILE = 'dsh-wsc.json'
 
@@ -34,6 +35,7 @@ export function projectConfigPath(cwd: string): string {
 /** Static engine tuning schema for cordis.yml. */
 export const ToolSearchConfigSchema: z<ToolSearchConfig> = z.object({
   enabled: z.union([z.const('auto'), z.const('on'), z.const('off')]).default('auto'),
+  strictPtcOnDemand: z.union([z.boolean(), z.const('auto')]).default(false),
   thresholdPct: z.number().default(5).min(1).max(100),
   listingMaxTokens: z.number().default(4000).min(100),
   contextWindow: z.number().default(128000).min(1000),
@@ -44,6 +46,7 @@ export const ToolSearchConfigSchema: z<ToolSearchConfig> = z.object({
   core: z.array(z.string()).default(['todo_write']),
   matcherTimeoutMs: z.number().default(15000).min(1000),
   maxWarmTools: z.number().default(8).min(0),
+  sourceAttribution: z.union([z.const('auto'), z.const('off')]).default('auto'),
 })
 
 /**
@@ -211,9 +214,18 @@ export class RuntimeConfigStore {
     if (scope === 'project' && cwd === undefined) {
       throw new Error('dsh-wsc: cannot write a project config without a workspace (cwd)')
     }
+    // Check the merged candidate, not only the fields provided by this update.
+    // This must precede even mkdir: rejected writes have no filesystem effects.
+    if (scope === 'project' && data.matcher?.apiKey !== undefined) {
+      throw new SafeRuntimeError('project-secret-not-allowed')
+    }
     const path = scope === 'project' ? this.projectPath(cwd!) : this.userPath()
-    await mkdir(dirname(path), { recursive: true })
-    await writeFile(path, `${JSON.stringify({ version: 1, scope, ...data }, null, 2)}\n`, 'utf8')
+    try {
+      await mkdir(dirname(path), { recursive: true })
+      await writeFile(path, `${JSON.stringify({ version: 1, scope, ...data }, null, 2)}\n`, 'utf8')
+    } catch {
+      throw new SafeRuntimeError('config-write-failed')
+    }
     this.cache.delete(path)
     return path
   }
@@ -231,12 +243,18 @@ export class RuntimeConfigStore {
         return cached.data
       }
       const text = await readFile(path, 'utf8')
-      const data = parseRuntimeFile(text, path)
+      let data: RuntimeFileConfig
+      try {
+        data = parseRuntimeFile(text, path)
+      } catch (error) {
+        this.warn(`dsh-wsc: ignoring unreadable runtime config ${path}: ${safeErrorMessage(error, 'invalid-runtime-config')}`)
+        return undefined
+      }
       this.cache.set(path, { mtimeMs: meta.mtimeMs, data })
       return data
     } catch (error) {
       if (isNodeError(error) && error.code === 'ENOENT') return undefined
-      this.warn(`dsh-wsc: ignoring unreadable runtime config ${path}: ${error instanceof Error ? error.message : String(error)}`)
+      this.warn(`dsh-wsc: ignoring unreadable runtime config ${path}: ${safeErrorMessage(error, 'config-read-failed')}`)
       return undefined
     }
   }

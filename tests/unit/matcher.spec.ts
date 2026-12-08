@@ -11,6 +11,7 @@ const entries: CatalogEntry[] = [
 ]
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -40,9 +41,67 @@ describe('rerank', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('throws on a non-ok response', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 401, text: async () => 'denied' }))
-    await expect(rerank(MATCHER, 'q', ['a'], 5000)).rejects.toThrow(/rerank HTTP 401/)
+  it.each([401, 500])('returns a safe HTTP category without reading sensitive error bodies (%s)', async status => {
+    const text = vi.fn(async () => 'sk-test Authorization: Bearer sk-test private-query https://private.invalid')
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status, text }))
+    const error = await rerank(MATCHER, 'private-query', ['a'], 5000).catch(error => error as Error)
+    expect(error).toMatchObject({ code: 'matcher-http-error' })
+    expect(String(error)).toContain(`HTTP ${status}`)
+    for (const privateText of ['sk-test', 'private-query', 'Authorization', 'https://']) expect(String(error)).not.toContain(privateText)
+    expect(text).not.toHaveBeenCalled()
+  })
+
+  it('classifies network errors without publishing message, cause, URL or stack', async () => {
+    const error = new Error('sk-test https://private.invalid', { cause: new Error('private-query') })
+    error.stack = 'Authorization: Bearer sk-test'
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(error))
+    const result = await rerank(MATCHER, 'q', ['a'], 5000).catch(error => error as Error)
+    expect(result).toMatchObject({ code: 'matcher-network-error' })
+    expect(String(result)).not.toMatch(/sk-test|private-query|https:|Authorization/)
+  })
+
+  it('classifies its own fetch timeout and clears its timer', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', vi.fn((_url, init: RequestInit) => new Promise((_resolve, reject) => {
+      init.signal!.addEventListener('abort', () => reject(new Error('sk-test transport detail')), { once: true })
+    })))
+    const result = rerank(MATCHER, 'q', ['a'], 50).catch(error => error as Error)
+    await vi.advanceTimersByTimeAsync(50)
+    expect(await result).toMatchObject({ code: 'matcher-timeout' })
+    expect(String(await result)).not.toContain('sk-test')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('keeps timeout classification when response body reading is interrupted', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', vi.fn(async (_url, init: RequestInit) => ({ ok: true, json: () => new Promise((_resolve, reject) => {
+      init.signal!.addEventListener('abort', () => reject(new Error('sk-test body detail')), { once: true })
+    }) })))
+    const result = rerank(MATCHER, 'q', ['a'], 50).catch(error => error as Error)
+    await vi.advanceTimersByTimeAsync(50)
+    expect(await result).toMatchObject({ code: 'matcher-timeout' })
+    expect(String(await result)).not.toContain('sk-test')
+  })
+
+  it('sanitizes JSON decoding failures', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => { throw new Error('sk-test private response') } }))
+    const error = await rerank(MATCHER, 'q', ['a'], 5000).catch(error => error as Error)
+    expect(error).toMatchObject({ code: 'matcher-invalid-response' })
+    expect(String(error)).not.toContain('sk-test')
+  })
+
+  it.each([null, [], {}, { results: null }, { results: 'sk-test' }])('rejects invalid response structure safely (case %#)', async data => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => data }))
+    const error = await rerank(MATCHER, 'q', ['a'], 5000).catch(error => error as Error)
+    expect(error).toMatchObject({ code: 'matcher-invalid-response' })
+    expect(String(error)).not.toContain('sk-test')
+  })
+
+  it('filters malformed result items and keeps finite score ordering', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ results: [
+      null, 'sk-test', { index: -1 }, { index: 0.5 }, { index: 1, relevance_score: 'sk-test' }, { index: 0, relevance_score: 1 },
+    ] }) }))
+    expect(await rerank(MATCHER, 'q', ['a', 'b'], 5000)).toEqual([{ index: 0, score: 1 }, { index: 1, score: 0 }])
   })
 
   it('drops hits with missing indexes', async () => {

@@ -1,9 +1,10 @@
-# dsh-wsc bundle patch. Runtime defaults stay conservative: tools remain on-demand.
+# Standalone WSC slims strict PTC sessions without changing Native tool tables.
 - insert:
     - id: dsh-wsc
       name: 'dsh-wsc'
       config:
         enabled: on
+        strictPtcOnDemand: auto
         thresholdPct: 5
         listingMaxTokens: 4000
         contextWindow: 128000
@@ -14,3 +15,4 @@
         core: []
         matcherTimeoutMs: 15000
         maxWarmTools: 8
+        sourceAttribution: auto

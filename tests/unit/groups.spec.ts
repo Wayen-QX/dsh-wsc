@@ -24,7 +24,7 @@ describe('groupFor', () => {
     expect(groupFor('random_tool', GROUPS)).toBeUndefined()
   })
 
-  it('exact name wins over a later prefix match', () => {
+  it('an earlier prefix match wins over a later exact-name group', () => {
     const groups: ToolGroupSpec[] = [
       { name: 'prefixed', prefixes: ['git_'] },
       { name: 'exact', tools: ['git_status'] },
@@ -45,6 +45,23 @@ describe('validateGroups', () => {
   it('rejects duplicate names', () => {
     expect(validateGroups([{ name: 'a', tools: ['x'] }, { name: 'a', tools: ['y'] }]))
       .toBe('duplicate group name "a"')
+  })
+
+  it('rejects tools explicitly listed in different groups without echoing their names', () => {
+    const result = validateGroups([{ name: 'a', tools: ['fixture-private-key'] }, { name: 'b', tools: ['fixture-private-key'] }])
+    expect(result).toBe('a tool is explicitly listed in more than one group')
+    expect(result).not.toContain('fixture-private-key')
+  })
+
+  it('preserves same-group repetition and exact case-sensitive names', () => {
+    expect(validateGroups([{ name: 'a', tools: ['x', 'x'] }, { name: 'b', tools: ['X'] }])).toBeUndefined()
+  })
+
+  it('keeps prefix overlaps valid with declaration-order first-match semantics', () => {
+    const groups = [{ name: 'first', prefixes: ['git_'] }, { name: 'second', prefixes: ['git_'], tools: ['git_status'] }]
+    expect(validateGroups(groups)).toBeUndefined()
+    expect(groupFor('git_status', groups)).toBe('first')
+    expect(groupFor('git_diff', groups)).toBe('first')
   })
 
   it('rejects an empty group', () => {
