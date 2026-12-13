@@ -63,13 +63,50 @@ describe('WorkspaceConfigStore', () => {
 })
 
 describe('StoredWorkspacePolicyProvider', () => {
-  it('resolves Workspace on-demand over Profile resident', async () => {
+  const parent = { id: 'parent', path: '/workspace', title: 'Parent' }
+  const child = { id: 'child', path: '/workspace/app', title: 'Child' }
+  const registry = (workspaces: readonly { id: string, path: string, title: string }[]) => ({
+    resolveByPath: async (path: string) => {
+      const exact = workspaces.find(workspace => workspace.path === path)
+      return exact === undefined ? undefined : { id: exact.id, path: exact.path, title: exact.title }
+    },
+    list: () => workspaces,
+  })
+
+  it('resolves a subdirectory through its deepest registered ancestor', async () => {
     const store = new WorkspaceConfigStore(createMemoryWorkspaceConfigDomain())
     await store.saveProfile({ ...initialProfileConfig, revision: 1, tools: { tool_a: 'resident' } }, 0)
+    await store.saveWorkspace({ ...override(1, { tool_a: 'on-demand' }), workspaceId: 'child' }, 0)
+    const provider = new StoredWorkspacePolicyProvider(store, registry([parent, child]))
+    const agent = { session: { header: { cwd: '/workspace/app/src' } } }
+    await expect(provider.resolve(agent, ['tool_a'])).resolves.toMatchObject([{ exposure: 'on-demand', layer: { kind: 'workspace', workspaceId: 'child' } }])
+    await expect(provider.residentNames(agent, ['tool_a'])).resolves.toEqual([])
+  })
+
+  it('falls back to the parent workspace before the Profile', async () => {
+    const store = new WorkspaceConfigStore(createMemoryWorkspaceConfigDomain())
+    await store.saveProfile({ ...initialProfileConfig, revision: 1, tools: { tool_a: 'on-demand' } }, 0)
+    await store.saveWorkspace({ ...override(1, { tool_a: 'resident' }), workspaceId: 'parent' }, 0)
+    const provider = new StoredWorkspacePolicyProvider(store, registry([parent, child]))
+    await expect(provider.resolve({ session: { header: { cwd: '/workspace/app/src' } } }, ['tool_a']))
+      .resolves.toMatchObject([{ exposure: 'resident', layer: { kind: 'workspace', workspaceId: 'parent' } }])
+  })
+
+  it('keeps the Profile and default layers when the registry is unavailable', async () => {
+    const store = new WorkspaceConfigStore(createMemoryWorkspaceConfigDomain())
+    await store.saveProfile({ ...initialProfileConfig, revision: 1, tools: { tool_a: 'resident' } }, 0)
+    await store.saveWorkspace(override(1, { tool_a: 'on-demand' }), 0)
+    const provider = new StoredWorkspacePolicyProvider(store, undefined)
+    await expect(provider.residentNames({ session: { header: { cwd: '/workspace' } } }, ['tool_a'])).resolves.toEqual(['tool_a'])
+  })
+
+  it('applies an exact workspace lookup when the registry exposes no list', async () => {
+    const store = new WorkspaceConfigStore(createMemoryWorkspaceConfigDomain())
     await store.saveWorkspace(override(1, { tool_a: 'on-demand' }), 0)
     const provider = new StoredWorkspacePolicyProvider(store, {
       resolveByPath: async path => path === '/workspace' ? { id: 'ws-1' } : undefined,
     })
-    await expect(provider.residentNames({ session: { header: { cwd: '/workspace' } } }, ['tool_a'])).resolves.toEqual([])
+    await expect(provider.resolve({ session: { header: { cwd: '/workspace' } } }, ['tool_a']))
+      .resolves.toMatchObject([{ exposure: 'on-demand', layer: { kind: 'workspace', workspaceId: 'ws-1' } }])
   })
 })

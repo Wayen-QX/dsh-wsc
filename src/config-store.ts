@@ -1,3 +1,4 @@
+import { buildWorkspaceLayers, type ConfigLayer } from './layers.ts'
 import type { ProfileConfig, WorkspaceOverride } from './workspace-config.ts'
 import { initialProfileConfig, resolveToolPolicies, workspaceConfigDomain, type EffectiveToolPolicy } from './workspace-config.ts'
 
@@ -98,12 +99,59 @@ export class WorkspaceConfigStore {
   }
 }
 
+/** One registered workspace directory, as the Host registry exposes it. */
+export interface WorkspaceDirectoryEntry {
+  readonly id: string
+  readonly path: string
+  readonly title: string
+}
+
 export interface WorkspaceRegistryLike {
-  resolveByPath(path: string): Promise<{ readonly id: string } | undefined>
+  /** Exact canonical-directory lookup; the Host implementation canonicalizes the path. */
+  resolveByPath(path: string): Promise<{ readonly id: string; readonly path?: string; readonly title?: string } | undefined>
+  /** Every registered workspace; omitted in minimal stubs that only support exact lookup. */
+  list?(): readonly WorkspaceDirectoryEntry[]
 }
 
 export interface AgentWorkspaceLike {
   readonly session?: { readonly header?: { readonly cwd?: string } }
+}
+
+/** Layers for a directory with no workspace scope at all. */
+export function profileOnlyLayers(): ConfigLayer[] {
+  return [{ kind: 'profile' }, { kind: 'default' }]
+}
+
+/**
+ * Build the layer chain for one session directory.
+ *
+ * An exact registered lookup canonicalizes the path first; when only an
+ * ancestor owns the directory, the raw cwd is used so the prefix chain can
+ * still be built. An unavailable registry or a failed canonicalization leaves
+ * the Profile and the default only, so a temporary failure never changes the
+ * effective policy or blocks a model step.
+ * @param registry - Host workspace registry, when available.
+ * @param cwd - session working directory.
+ * @returns ordered layers, deepest workspace first.
+ */
+export async function workspaceLayersForPath(
+  registry: WorkspaceRegistryLike | undefined,
+  cwd: string,
+): Promise<ConfigLayer[]> {
+  if (registry === undefined) return profileOnlyLayers()
+  try {
+    const exact = await registry.resolveByPath(cwd)
+    const listed = registry.list?.()
+    if (listed !== undefined) {
+      const sources = listed.map(workspace => ({ id: workspace.id, path: workspace.path, title: workspace.title }))
+      return buildWorkspaceLayers(exact?.path ?? cwd, sources)
+    }
+    if (exact === undefined) return profileOnlyLayers()
+    const path = exact.path ?? cwd
+    return buildWorkspaceLayers(path, [{ id: exact.id, path, title: exact.title ?? path }])
+  } catch {
+    return profileOnlyLayers()
+  }
 }
 
 /** Reads effective resident policies without mutating the durable store. */
@@ -115,8 +163,8 @@ export class StoredWorkspacePolicyProvider {
 
   async resolve(agent: AgentWorkspaceLike | undefined, names: readonly string[]): Promise<EffectiveToolPolicy[]> {
     const profile = this.store.profile()
-    const workspace = await this.workspaceFor(agent)
-    return resolveToolPolicies(names, workspace, profile)
+    const layers = await this.layersFor(agent)
+    return resolveToolPolicies(names, layers, workspaceId => this.store.workspace(workspaceId), profile)
   }
 
   async residentNames(agent: AgentWorkspaceLike | undefined, names: readonly string[]): Promise<string[]> {
@@ -124,17 +172,21 @@ export class StoredWorkspacePolicyProvider {
     return policies.filter(policy => policy.exposure === 'resident').map(policy => policy.name)
   }
 
-  private async workspaceFor(agent: AgentWorkspaceLike | undefined): Promise<WorkspaceOverride | undefined> {
+  /**
+   * Build the layer chain for one Agent from its workspace directory.
+   *
+   * The exact registered lookup canonicalizes the path first; when the
+   * directory is only owned by an ancestor workspace, the raw cwd is used so
+   * the prefix chain can still be built. An unavailable registry or a failed
+   * canonicalization leaves the Profile and the default only, so a temporary
+   * failure never changes the effective policy or blocks a model step.
+   * @param agent - Agent whose current directory is resolved.
+   * @returns ordered layers, deepest workspace first.
+   */
+  private async layersFor(agent: AgentWorkspaceLike | undefined): Promise<ConfigLayer[]> {
     const cwd = agent?.session?.header?.cwd
-    if (cwd === undefined || this.workspaceRegistry === undefined) return undefined
-    try {
-      const workspace = await this.workspaceRegistry.resolveByPath(cwd)
-      return workspace === undefined ? undefined : this.store.workspace(workspace.id)
-    } catch {
-      // An unregistered or temporarily unavailable directory must not change
-      // the default on-demand policy or block a model step.
-      return undefined
-    }
+    if (cwd === undefined) return profileOnlyLayers()
+    return workspaceLayersForPath(this.workspaceRegistry, cwd)
   }
 }
 

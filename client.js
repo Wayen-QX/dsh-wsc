@@ -3,6 +3,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const ReactDOM = require('react-dom')
+    const { IconFolderCloseRegular, Modal } = require('@deepseek-ai/dsh-client-ui-primitives')
     const h = React.createElement
 
     let policyVersion = 0
@@ -40,6 +41,8 @@ window.__ModuleLoader__.load({
       .dsh-wsc-row:hover { background: var(--dsh-surface-hover, var(--dsw-alias-bg-layer-2)); }
       .dsh-wsc-row > * { min-inline-size: 0; }
       .dsh-wsc-name-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-inline-size: 0; }
+      .dsh-wsc-effective { margin-inline-start: auto; color: var(--dsh-text-secondary, var(--dsw-alias-label-secondary)); font-size: 12px; white-space: nowrap; }
+      .dsh-wsc-effective-inline { margin-inline-start: 0; }
       .dsh-wsc-source-cell { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-inline-size: 0; }
       .dsh-wsc-block { display: flex; flex-direction: column; min-inline-size: 0; border: 1px solid var(--dsh-border-subtle, var(--dsw-alias-border-l1)); border-radius: 8px; padding: 2px 12px 4px; }
       .dsh-wsc-block-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; min-inline-size: 0; padding: 8px 0 6px; border-bottom: 1px solid var(--dsh-border-subtle, var(--dsw-alias-border-l1)); }
@@ -56,6 +59,7 @@ window.__ModuleLoader__.load({
       .dsh-wsc-savebar { position: sticky; inset-block-end: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; margin-block-start: 0.25rem; padding: 0.625rem 0; background: var(--dsh-bg-surface, var(--dsw-alias-bg-layer-1)); border-top: 1px solid var(--dsh-border-subtle, var(--dsw-alias-border-l1)); }
       .dsh-wsc-savebar-text { color: var(--dsh-text-secondary, var(--dsw-alias-label-secondary)); font-size: 12px; }
       .dsh-wsc-savebar-actions { display: flex; align-items: center; gap: 8px; }
+      .dsh-wsc-inline { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
       .dsh-wsc-primary { padding: 6px 14px; border: 0; border-radius: 6px; background: var(--dsh-accent, var(--dsw-alias-state-success-primary)); color: #ffffff; font: inherit; font-weight: 600; cursor: pointer; }
       .dsh-wsc-primary:disabled { opacity: 0.5; cursor: default; }
       .dsh-wsc-secondary { padding: 6px 10px; border: 1px solid var(--dsh-border-subtle, var(--dsw-alias-border-l1)); border-radius: 6px; background: transparent; color: var(--dsh-text-secondary, var(--dsw-alias-label-secondary)); font: inherit; font-size: 12px; cursor: pointer; }
@@ -102,6 +106,8 @@ window.__ModuleLoader__.load({
         .dsh-wsc-setting { grid-template-columns: minmax(0, 1fr); gap: 0.375rem; padding-block: 0.5rem; }
         .dsh-wsc-setting-meta { justify-content: flex-start; }
       }
+      .dsh-wsc-dialog-content { min-block-size: 0; overflow-y: auto; }
+      .dsh-wsc-dialog.dsh-wsc-dialog { box-sizing: border-box; overflow: hidden; inline-size: 800px; max-inline-size: calc(100vw - 48px); block-size: min(800px, calc(100vh - 2 * max(24px, var(--dsh-frame-overlay-top, 24px)))); max-block-size: calc(100vh - 2 * max(24px, var(--dsh-frame-overlay-top, 24px))); }
     `
 
     function insertStyles(source) {
@@ -125,7 +131,9 @@ window.__ModuleLoader__.load({
       zh: {
         settingsTitle: '工作区控制',
         intro: 'Profile 级工具策略、Skill 列表与诊断；此页不读取当前会话状态。',
-        profileScope: 'Profile：web', workspaceUnbound: '未绑定 Workspace',
+        profileScope: 'Profile：web', workspaceContext: '工作区：{name}', hostDefaultsUnavailable: '宿主未提供默认值接口',
+        layerProfile: 'Profile', layerDefault: '默认', followUpper: '跟随上级', unknownWorkspace: '该工作区未登记或不可用',
+        workspaceScopeNote: '工具策略按工作区保存；选择「跟随上级」即删除本层覆盖，回落到父工作区或 Profile。',
         tabGeneral: '常规', tabTools: '工具', tabSkills: 'Skills', tabDiagnostics: '诊断',
         loading: '正在读取工作区配置…', retry: '重试',
         timeout: '读取工作区配置超时，请重试。', unavailable: '工作区配置服务未加载，请重试。',
@@ -147,17 +155,21 @@ window.__ModuleLoader__.load({
         blockChanged: '来源成员已变化，已重新读取。',
         saveChanges: '保存修改', discardChanges: '撤销', pendingChanges: '{count} 项待保存',
         noPendingChanges: '没有待保存的修改',
-        profileOverride: 'Profile 覆盖', hostDefault: '宿主默认',
-        model: '模型', agentPreset: 'Agent Preset', permissionMode: '权限模式', reasoningEffort: '推理强度',
-        newSessionOnly: '仅对新建根会话生效',
+        profileOverride: 'Profile 覆盖', hostDefault: '宿主默认', staleValue: '已失效', defaultsLoading: '正在读取宿主默认设置…', defaultsLoadFailed: '无法读取宿主默认设置：{message}', defaultsConflict: '设置已在别处修改，请重新读取后再保存。', defaultsSaveFailed: '未能保存：{message}', defaultsTiming: '保存后写入当前 Profile 补丁，经宿主热重载生效。Agent Preset 与权限模式只对之后新建的会话生效；模型与推理强度对尚未产生模型请求的会话在下次请求时生效，已产生请求的会话保持原设置。', defaultsReserved: '兼容提示：WSC 旧版 profile.defaults 字段保留但不再读取或写入。', defaultsSaved: '已保存，将在新建的对话中生效',
+        model: '模型', agentPreset: 'Agent Preset', permissionMode: '权限模式', reasoningEffort: '推理强度', reasoningDefault: '模型默认',
+        newSessionOnly: '仅对之后新建的会话生效', modelLiveUntilRecorded: '对尚未产生模型请求的会话生效；已产生请求的会话保持不变',
         searchSkills: '搜索 Skills（{count}）', noSkills: '没有发现 Skill',
         modelVisible: '模型可见', modelHidden: '模型隐藏', userInvocable: '允许显式调用', userRestricted: '受限',
         diagnosticsOk: '配置正常，未发现冲突', diagnosticsTitle: '当前检测到 {count} 项工具冲突', conflictBadge: '冲突',
+        menuOpen: '工作区控制…', configTitle: '工作区控制',
+        configContext: '从工作区「{name}」打开；配置仍写入 Profile，不写入工作区覆盖。', configClose: '关闭',
       },
       en: {
         settingsTitle: 'Workspace control',
         intro: 'Profile-level tool policy, Skill list, and diagnostics. This page does not read the current Session state.',
-        profileScope: 'Profile: web', workspaceUnbound: 'No workspace binding',
+        profileScope: 'Profile: web', workspaceContext: 'Workspace: {name}', hostDefaultsUnavailable: 'This Host exposes no defaults interface',
+        layerProfile: 'Profile', layerDefault: 'Default', followUpper: 'Follow upper layer', unknownWorkspace: 'This workspace is unknown or unavailable',
+        workspaceScopeNote: 'Tool policy is saved for this workspace; “Follow upper layer” removes this layer’s override and falls back to a parent workspace or the Profile.',
         tabGeneral: 'General', tabTools: 'Tools', tabSkills: 'Skills', tabDiagnostics: 'Diagnostics',
         loading: 'Loading workspace configuration…', retry: 'Retry',
         timeout: 'Loading workspace configuration timed out. Try again.', unavailable: 'The workspace configuration service is not loaded. Try again.',
@@ -179,12 +191,14 @@ window.__ModuleLoader__.load({
         blockChanged: 'Source membership changed; reloaded.',
         saveChanges: 'Save changes', discardChanges: 'Discard', pendingChanges: '{count} pending',
         noPendingChanges: 'No pending changes',
-        profileOverride: 'Profile override', hostDefault: 'Host default',
-        model: 'Model', agentPreset: 'Agent preset', permissionMode: 'Permission mode', reasoningEffort: 'Reasoning effort',
-        newSessionOnly: 'Applies to new root sessions only',
+        profileOverride: 'Profile override', hostDefault: 'Host default', staleValue: 'stale', defaultsLoading: 'Loading Host defaults…', defaultsLoadFailed: 'Could not load Host defaults: {message}', defaultsConflict: 'These settings changed elsewhere. Reload before saving again.', defaultsSaveFailed: 'Could not save: {message}', defaultsTiming: 'Saved changes write the active Profile patch and take effect after Host hot reload. Agent preset and permission mode apply only to sessions created afterwards; model and reasoning effort apply to sessions with no recorded model request at their next request, and sessions with a recorded request keep their current settings.', defaultsReserved: 'Compatibility note: the legacy WSC profile.defaults fields are preserved but no longer read or written.', defaultsSaved: 'Saved; applies to new conversations',
+        model: 'Model', agentPreset: 'Agent preset', permissionMode: 'Permission mode', reasoningEffort: 'Reasoning effort', reasoningDefault: 'Model default',
+        newSessionOnly: 'Applies to sessions created afterwards only', modelLiveUntilRecorded: 'Applies to sessions with no recorded model request; sessions with a recorded request keep theirs',
         searchSkills: 'Search Skills ({count})', noSkills: 'No Skills found',
         modelVisible: 'Visible to model', modelHidden: 'Hidden from model', userInvocable: 'Explicit invocation allowed', userRestricted: 'Restricted',
         diagnosticsOk: 'No conflicts found', diagnosticsTitle: '{count} tool conflicts detected', conflictBadge: 'Conflict',
+        menuOpen: 'Workspace control…', configTitle: 'Workspace control',
+        configContext: 'Opened from workspace “{name}”; configuration stays Profile-scoped and writes no workspace override.', configClose: 'Close',
       },
     }
     let locale
@@ -200,6 +214,7 @@ window.__ModuleLoader__.load({
     const rpcMessages = {
       'gateway-unavailable': 'unavailable', 'storage-unavailable': 'storage', 'not-authorized': 'forbidden',
       'revision-conflict': 'conflict', 'unknown-tool': 'unknownTool', 'source-block-changed': 'blockChanged',
+      'unknown-workspace': 'unknownWorkspace',
     }
     const rpcMessage = (code, fallback) => Object.hasOwn(rpcMessages, code) ? rpcMessages[code] : fallback
 
@@ -214,12 +229,117 @@ window.__ModuleLoader__.load({
       return response.ok && result?.ok === true ? result : { ok: false, code: result?.code }
     }
 
-    const remote = {
-      snapshot: signal => callRpc({ method: 'snapshot' }, signal),
+    const wscRemote = {
+      snapshot: (signal, workspaceId) => callRpc({ method: 'snapshot', ...(workspaceId ? { workspaceId } : {}) }, signal),
       request: (action, signal) => callRpc(action, signal),
     }
+    let hostRemote
 
-    function useSnapshot(remote, version = 0) {
+    const HOST_DEFAULTS = Object.freeze({
+      model: 'agent-default-model',
+      preset: 'agent-preset-registry',
+      permission: 'permission',
+    })
+    function messageOf(error) {
+      return error instanceof Error ? error.message : String(error)
+    }
+
+    function namespaceOf(describe, ns) {
+      return describe?.namespaces?.find(candidate => candidate.ns === ns)
+    }
+
+    function userHas(view, field) {
+      return Boolean(view?.user && Object.hasOwn(view.user, field))
+    }
+
+    function modelKey(provider, model) {
+      return `${provider}\u0000${model}`
+    }
+
+    function findModel(catalog, provider, model) {
+      for (const group of catalog?.groups || []) {
+        if (group.id !== provider) continue
+        const candidate = (group.models || []).find(item => item.id === model)
+        if (candidate) return { group, model: candidate }
+      }
+      return undefined
+    }
+
+    function selectedModelOf(modelView, catalog) {
+      const value = modelView?.value || {}
+      const fallback = catalog?.default || {}
+      return {
+        provider: typeof value.provider === 'string' ? value.provider : fallback.provider || '',
+        model: typeof value.model === 'string' ? value.model : fallback.model || '',
+        reasoningEffort: typeof value.reasoningEffort === 'string' ? value.reasoningEffort : '',
+      }
+    }
+
+    function badgeLabelOf(badge, locale) {
+      const text = badge?.text
+      if (typeof text === 'string') return text
+      if (!text || typeof text !== 'object') return ''
+      const localized = text[locale] ?? text.en ?? text.zh
+      if (typeof localized === 'string') return localized
+      return Object.values(text).find(value => typeof value === 'string') ?? ''
+    }
+
+    function modelLabelOf(group, model, locale) {
+      const badge = badgeLabelOf(model.badge, locale)
+      return `${group.name} · ${model.name}${badge === '' ? '' : ` · ${badge}`}`
+    }
+
+    async function readHostDefaults() {
+      if (!hostRemote?.settings || !hostRemote.session || !hostRemote.agentPresets || !hostRemote.permissionPresets) {
+        throw new Error('host-defaults-remote-unavailable')
+      }
+      const [settingsResult, modelResult, presetResult, permissionResult] = await Promise.all([
+        hostRemote.settings.describe(),
+        hostRemote.session.modelCatalog(),
+        hostRemote.agentPresets.list(),
+        hostRemote.permissionPresets.catalog(),
+      ])
+      for (const result of [settingsResult, modelResult, presetResult, permissionResult]) {
+        if (!result?.ok) throw new Error(result?.error?.message || 'host defaults read failed')
+      }
+      const modelView = namespaceOf(settingsResult.value, HOST_DEFAULTS.model)
+      const presetView = namespaceOf(settingsResult.value, HOST_DEFAULTS.preset)
+      const permissionView = namespaceOf(settingsResult.value, HOST_DEFAULTS.permission)
+      if (!modelView || !presetView || !permissionView) throw new Error('host defaults namespace missing')
+      const model = selectedModelOf(modelView, modelResult.value)
+      const presetRows = presetResult.value.presets || []
+      const presetValue = typeof presetView.value?.selectedDefault === 'string'
+        ? presetView.value.selectedDefault
+        : presetRows.find(row => row.isDefault)?.id || ''
+      const permissionValue = typeof permissionView.value?.defaultPreset === 'string'
+        ? permissionView.value.defaultPreset
+        : permissionResult.value.defaultPreset || ''
+      return {
+        writable: settingsResult.value.writable === true,
+        modelView, presetView, permissionView,
+        modelCatalog: modelResult.value,
+        presets: presetRows,
+        permissionCatalog: permissionResult.value,
+        model,
+        presetValue,
+        permissionValue,
+      }
+    }
+
+    function hostWriteError(result) {
+      if (result?.ok) return undefined
+      const code = String(result?.error?.code || '').toLowerCase()
+      return { conflict: code.includes('conflict'), message: result?.error?.message || 'settings write failed' }
+    }
+
+    async function mutateHostDefault(ns, ops, revision) {
+      const result = await hostRemote.settings.mutate(ns, ops, revision)
+      const failure = hostWriteError(result)
+      if (failure) return { ok: false, ...failure }
+      return { ok: true, view: result.value }
+    }
+
+    function useSnapshot(remote, version = 0, workspaceId = undefined) {
       const [state, setState] = React.useState(loading)
       const [attempt, setAttempt] = React.useState(0)
       React.useEffect(() => {
@@ -237,7 +357,7 @@ window.__ModuleLoader__.load({
               fail('unavailable')
               return
             }
-            const result = await remote.snapshot(signal)
+            const result = await wscRemote.snapshot(signal, workspaceId)
             if (signal.aborted) return
             const value = result?.value
             if (!result?.ok || !value?.profile || !Array.isArray(value.tools) || !Array.isArray(value.skills) || !Array.isArray(value.diagnostics)) {
@@ -252,7 +372,7 @@ window.__ModuleLoader__.load({
           }
         })()
         return () => request.abort()
-      }, [remote, attempt, version])
+      }, [remote, attempt, version, workspaceId])
       const retry = () => { setState(loading); setAttempt(value => value + 1) }
       return { state, retry }
     }
@@ -265,6 +385,41 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dsh-wsc-read-error' },
           h('div', { role: 'alert' }, t(state.message)),
           h('button', { className: 'dsh-wsc-retry', type: 'button', onClick: retry }, t('retry'))))
+    }
+
+    const dialogState = { value: null, listeners: new Set() }
+    let dialogSequence = 0
+    const subscribeDialog = listener => { dialogState.listeners.add(listener); return () => { dialogState.listeners.delete(listener) } }
+    const getDialogRequest = () => dialogState.value
+    function setDialogRequest(next) {
+      dialogState.value = next
+      for (const listener of [...dialogState.listeners]) listener()
+    }
+    function openConfigDialog(workspaceName, workspaceId) {
+      setDialogRequest({
+        token: ++dialogSequence,
+        workspaceName: typeof workspaceName === 'string' ? workspaceName : '',
+        workspaceId: typeof workspaceId === 'string' && workspaceId !== '' ? workspaceId : undefined,
+      })
+    }
+    function closeConfigDialog() { setDialogRequest(null) }
+
+    function WorkspaceEntryIcon() { return h(IconFolderCloseRegular, { size: 16 }) }
+    function SettingsSectionIcon({ size }) { return h(IconFolderCloseRegular, { size: size ?? 16 }) }
+
+    function ConfigDialog() {
+      const request = React.useSyncExternalStore(subscribeDialog, getDialogRequest)
+      const t = useTranslate()
+      if (request === null) return null
+      return h(Modal, {
+        open: true,
+        className: 'dsh-wsc-dialog',
+        contentClassName: 'dsh-wsc-dialog-content',
+        title: t('configTitle'),
+        ...(request.workspaceName === '' ? {} : { description: t('configContext').replace('{name}', request.workspaceName) }),
+        closeLabel: t('configClose'),
+        onClose: closeConfigDialog,
+      }, h(WorkspaceSection, { workspaceName: request.workspaceName, workspaceId: request.workspaceId }))
     }
 
     function usePopoverPosition(open, anchorRef) {
@@ -294,7 +449,7 @@ window.__ModuleLoader__.load({
 
     function DockStatus() {
       const version = React.useSyncExternalStore(subscribe, getPolicyVersion)
-      const { state, retry } = useSnapshot(remote, version)
+      const { state, retry } = useSnapshot(wscRemote, version)
       const t = useTranslate()
       const [open, setOpen] = React.useState(false)
       const anchorRef = React.useRef(null)
@@ -377,6 +532,9 @@ window.__ModuleLoader__.load({
       const [draftTools, setDraftTools] = React.useState({})
       const [draftBlocks, setDraftBlocks] = React.useState({})
       const t = useTranslate()
+      const scope = snapshot.scope
+      const workspaceScope = scope && scope.kind === 'workspace' ? scope : undefined
+      const workspaceId = workspaceScope?.workspaceId
       const allRows = snapshot.tools
       const rows = allRows.filter(row => `${row.name} ${row.description} ${row.source.kind}`.toLowerCase().includes(query.toLowerCase())).filter(row => source === 'all' || row.source.kind === source)
       const unknown = allRows.some(row => row.source.kind === 'unknown')
@@ -393,9 +551,12 @@ window.__ModuleLoader__.load({
         if (block.kind === 'host') return t('sourceHost')
         return block.label || block.id
       }
+      const ownExposure = row => workspaceScope !== undefined
+        ? (row.layer && row.layer.kind === 'workspace' && row.layer.workspaceId === workspaceId ? row.exposure : 'follow')
+        : row.exposure
       const exposureOf = row => Object.hasOwn(draftTools, row.name)
         ? draftTools[row.name]
-        : Object.hasOwn(draftBlocks, row.sourceBlockId) ? draftBlocks[row.sourceBlockId] : row.exposure
+        : Object.hasOwn(draftBlocks, row.sourceBlockId) ? draftBlocks[row.sourceBlockId] : ownExposure(row)
       const blockExposure = block => {
         if (Object.hasOwn(draftBlocks, block.id)) return draftBlocks[block.id]
         const values = new Set(blockMembers(block.id).map(exposureOf))
@@ -439,11 +600,15 @@ window.__ModuleLoader__.load({
         setSaving(true)
         const request = new AbortController()
         const signal = AbortSignal.any([request.signal, AbortSignal.timeout(20000)])
-        let revision = snapshot.profile.revision
+        let revision = workspaceScope === undefined ? snapshot.profile.revision : workspaceScope.revision
+        const scopePayload = () => workspaceScope === undefined
+          ? { revision }
+          : { workspaceId, workspaceRevision: revision }
         const refreshRevision = async result => {
           if (typeof result.revision === 'number') { revision = result.revision; return }
-          const fresh = await remote.snapshot(signal)
-          if (fresh?.ok && typeof fresh.value?.profile?.revision === 'number') revision = fresh.value.profile.revision
+          const fresh = await wscRemote.snapshot(signal, workspaceId)
+          const next = workspaceScope === undefined ? fresh?.value?.profile?.revision : fresh?.value?.scope?.revision
+          if (fresh?.ok && typeof next === 'number') revision = next
         }
         const failed = result => {
           showToast(rpcMessage(result.code, 'saveFailed'))
@@ -453,12 +618,12 @@ window.__ModuleLoader__.load({
           for (const [blockId, exposure] of Object.entries(draftBlocks)) {
             const block = blocks.find(candidate => candidate.id === blockId)
             if (block === undefined) continue
-            const result = await remote.request({ method: 'setSourceToolPolicy', sourceBlockId: blockId, names: block.names, exposure, revision }, signal)
+            const result = await wscRemote.request({ method: 'setSourceToolPolicy', sourceBlockId: blockId, names: block.names, exposure, ...scopePayload() }, signal)
             if (!result.ok) { failed(result); return }
             await refreshRevision(result)
           }
           for (const [name, exposure] of Object.entries(draftTools)) {
-            const result = await remote.request({ method: 'setToolPolicy', name, exposure, revision }, signal)
+            const result = await wscRemote.request({ method: 'setToolPolicy', name, exposure, ...scopePayload() }, signal)
             if (!result.ok) { failed(result); return }
             await refreshRevision(result)
           }
@@ -480,22 +645,42 @@ window.__ModuleLoader__.load({
         list.push(row)
         visibleByBlock.set(row.sourceBlockId, list)
       }
+      const layerLabel = row => {
+        const layer = row.layer
+        if (layer && layer.kind === 'workspace') return layer.title
+        if (layer && layer.kind === 'profile') return t('layerProfile')
+        return t('layerDefault')
+      }
+      const exposureLabel = value => value === 'resident' ? t('resident') : value === 'mixed' ? t('exposureMixed') : t('onDemand')
+      const exposureSelect = (value, label, onChange) => h('select', {
+        className: 'dsh-wsc-select', value, disabled: saving, 'aria-label': label, onChange: event => onChange(event.target.value),
+      },
+        value === 'mixed' ? h('option', { value: 'mixed', disabled: true }, t('exposureMixed')) : null,
+        h('option', { value: 'follow' }, t('followUpper')),
+        h('option', { value: 'on-demand' }, t('onDemand')),
+        h('option', { value: 'resident' }, t('resident')))
       const renderRow = row => {
         const exposure = exposureOf(row)
+        const control = workspaceScope === undefined
+          ? h(ExposureSwitch, {
+            checked: exposure === 'resident',
+            label: exposure === 'resident' ? t('resident') : t('onDemand'),
+            disabled: saving,
+            onChange: () => setRowDraft(row, exposure === 'resident' ? 'on-demand' : 'resident'),
+          })
+          : exposureSelect(exposure, row.name, value => setRowDraft(row, value))
         return h('div', { className: 'dsh-wsc-row', key: row.name },
           h('div', { className: 'dsh-wsc-cell' },
             h('div', { className: 'dsh-wsc-name-line' },
               h('span', { className: 'dsh-wsc-name', title: row.name }, row.name),
               h('div', { className: 'dsh-wsc-source-cell' },
                 h(SourceBadge, { source: sourceLabel(row) }),
-                row.explicit ? h(SourceBadge, { source: t('profileOverride') }) : null)),
+                workspaceScope === undefined
+                  ? row.explicit ? h(SourceBadge, { source: t('profileOverride') }) : null
+                  : h(SourceBadge, { source: layerLabel(row) }),
+                workspaceScope === undefined ? null : h('span', { className: 'dsh-wsc-effective' }, exposureLabel(row.exposure)))),
             h('div', { className: 'dsh-wsc-sub', title: row.description }, row.description || t('noDescription'))),
-          h(ExposureSwitch, {
-            checked: exposure === 'resident',
-            label: exposure === 'resident' ? t('resident') : t('onDemand'),
-            disabled: saving,
-            onChange: () => setRowDraft(row, exposure === 'resident' ? 'on-demand' : 'resident'),
-          }))
+          control)
       }
       const filtering = query.trim() !== '' || source !== 'all'
       React.useEffect(() => {
@@ -528,14 +713,21 @@ window.__ModuleLoader__.load({
               h('span', { className: 'dsh-wsc-chevron', 'aria-hidden': true }, open ? '\u25be' : '\u25b8'),
               h('span', { className: 'dsh-wsc-block-title' }, blockLabel(block)),
               h('span', { className: 'dsh-wsc-block-meta' }, meta)),
+            workspaceScope === undefined ? null : h('span', { className: 'dsh-wsc-effective dsh-wsc-effective-inline' },
+              (() => {
+                const values = new Set(blockMembers(block.id).map(member => member.exposure))
+                return values.size === 1 ? exposureLabel([...values][0]) : t('exposureMixed')
+              })()),
             h('div', { className: 'dsh-wsc-block-actions' },
               h('span', { className: 'dsh-wsc-block-scope' }, t('blockScope')),
-              h(ExposureSwitch, {
-                checked: exposure === 'resident',
-                label: exposure === 'mixed' ? t('exposureMixed') : exposure === 'resident' ? t('resident') : t('onDemand'),
-                disabled: saving,
-                onChange: () => setBlockDraft(block, exposure === 'resident' ? 'on-demand' : 'resident'),
-              }))),
+              workspaceScope === undefined
+                ? h(ExposureSwitch, {
+                  checked: exposure === 'resident',
+                  label: exposure === 'mixed' ? t('exposureMixed') : exposure === 'resident' ? t('resident') : t('onDemand'),
+                  disabled: saving,
+                  onChange: () => setBlockDraft(block, exposure === 'resident' ? 'on-demand' : 'resident'),
+                })
+                : exposureSelect(exposure, blockLabel(block), value => setBlockDraft(block, value)))),
           open ? visible.map(renderRow) : null)
       }
       const groups = blocks.length === 0
@@ -545,6 +737,7 @@ window.__ModuleLoader__.load({
           .map(({ block, index }) => renderBlock(block, index))
       const summary = t('toolsSummary').replace('{tools}', String(allRows.length)).replace('{sources}', String(blocks.length))
       return h(React.Fragment, null,
+        workspaceScope === undefined ? null : h('div', { className: 'dsh-wsc-banner' }, t('workspaceScopeNote')),
         h('div', { className: 'dsh-wsc-toolbar' },
           h('label', { className: 'dsh-wsc-filter' },
             h('span', { className: 'dsh-wsc-toolbar-label' }, t('sourceFilter')),
@@ -552,7 +745,7 @@ window.__ModuleLoader__.load({
               h('option', { value: 'all' }, t('sourceAll')), h('option', { value: 'host' }, t('sourceHost')), h('option', { value: 'mcp' }, t('sourceMcp')), h('option', { value: 'plugin' }, t('sourcePlugin')), h('option', { value: 'unknown' }, t('sourceUnknown')))),
           h('input', { className: 'dsh-wsc-input', value: query, onChange: event => setQuery(event.target.value), placeholder: t('searchTools'), 'aria-label': t('searchToolsAria') })),
         h('div', { className: 'dsh-wsc-summary' }, summary),
-        h('div', { className: 'dsh-wsc-note' }, t('ptcNote')),
+        h('div', { className: 'dsh-wsc-alert' }, t('ptcNote')),
         unknown ? h('div', { className: 'dsh-wsc-alert' }, t('unknownSource')) : null,
         rows.length === 0 ? h('div', { className: 'dsh-wsc-empty' }, t('noTools')) : groups,
         h('div', { className: 'dsh-wsc-savebar' },
@@ -562,22 +755,249 @@ window.__ModuleLoader__.load({
             h('button', { className: 'dsh-wsc-primary', type: 'button', disabled: !dirty || saving, onClick: () => { void saveDrafts() } }, t('saveChanges')))))
     }
 
-    function GeneralTab({ snapshot }) {
+    function GeneralTab({ showToast, snapshot }) {
       const t = useTranslate()
-      const defaults = snapshot.profile.defaults || {}
-      const rows = [
-        [t('model'), defaults.model ? `${defaults.model.provider}/${defaults.model.model}` : t('hostDefault'), 'profile'],
-        [t('agentPreset'), defaults.agentPreset || t('hostDefault'), defaults.agentPreset ? 'profile' : 'default'],
-        [t('permissionMode'), defaults.permissionMode || t('hostDefault'), defaults.permissionMode ? 'profile' : 'default'],
-        [t('reasoningEffort'), defaults.reasoningEffort || t('hostDefault'), defaults.reasoningEffort ? 'profile' : 'default'],
-      ]
-      return h(React.Fragment, null, rows.map(row => h('div', { className: 'dsh-wsc-setting', key: row[0] },
+      const localeId = getLocale()?.active ?? 'zh'
+      const workspaceScope = snapshot?.scope?.kind === 'workspace' ? snapshot.scope : undefined
+      const workspaceId = workspaceScope?.workspaceId
+      const [attempt, setAttempt] = React.useState(0)
+      const [state, setState] = React.useState({ kind: 'loading' })
+
+      const readWorkspaceSnapshot = React.useCallback(async signal => {
+        if (workspaceId === undefined) return undefined
+        const result = await wscRemote.snapshot(signal, workspaceId)
+        return result?.ok ? result.value : undefined
+      }, [workspaceId])
+
+      const applyRead = React.useCallback((data, snap) => {
+        const defaults = snap?.defaults
+        const values = workspaceId === undefined
+          ? { model: data.model, preset: data.presetValue, permission: data.permissionValue }
+          : {
+            model: {
+              provider: defaults?.model?.value?.provider ?? data.model.provider,
+              model: defaults?.model?.value?.model ?? data.model.model,
+              reasoningEffort: defaults?.reasoningEffort?.value ?? data.model.reasoningEffort ?? '',
+            },
+            preset: defaults?.agentPreset?.value ?? data.presetValue,
+            permission: defaults?.permissionMode?.value ?? data.permissionValue,
+          }
+        return { kind: 'ready', data, values, saved: values, follow: {}, defaults, scopeRevision: snap?.scope?.revision ?? workspaceScope?.revision ?? 0, saving: false, errors: {} }
+      }, [workspaceId])
+
+      const load = React.useCallback(() => {
+        let cancelled = false
+        setState({ kind: 'loading' })
+        void (async () => {
+          try {
+            const data = await readHostDefaults()
+            const snap = await readWorkspaceSnapshot(AbortSignal.timeout(10000))
+            if (!cancelled) setState(applyRead(data, snap))
+          } catch (error) {
+            if (cancelled) return
+            const message = messageOf(error)
+            setState({ kind: 'error', message: message === 'host-defaults-remote-unavailable' ? t('hostDefaultsUnavailable') : message })
+          }
+        })()
+        return () => { cancelled = true }
+      }, [attempt, applyRead, readWorkspaceSnapshot])
+
+      React.useEffect(load, [load])
+
+      const retry = () => setAttempt(value => value + 1)
+      if (state.kind === 'loading') return h('div', { className: 'dsh-wsc-empty', role: 'status' }, t('defaultsLoading'))
+      if (state.kind === 'error') return h('div', { className: 'dsh-wsc-empty' },
+        h('div', { className: 'dsh-wsc-read-error' },
+          h('div', { role: 'alert' }, t('defaultsLoadFailed').replace('{message}', state.message)),
+          h('button', { className: 'dsh-wsc-retry', type: 'button', onClick: retry }, t('retry'))))
+
+      const { data } = state
+      const values = state.values
+      const saved = state.saved
+      const follow = state.follow || {}
+      const saving = state.saving
+      const defaults = state.defaults
+      const modelHit = findModel(data.modelCatalog, values.model.provider, values.model.model)
+      const efforts = modelHit?.model?.reasoning?.efforts || []
+      const modelOptions = (data.modelCatalog.groups || []).flatMap(group => (group.models || []).map(model => ({
+        key: modelKey(group.id, model.id), label: modelLabelOf(group, model, localeId),
+        provider: group.id, model: model.id,
+      })))
+      const selectedModelKey = modelKey(values.model.provider, values.model.model)
+      if (values.model.provider && values.model.model && !modelOptions.some(option => option.key === selectedModelKey)) {
+        modelOptions.unshift({ key: selectedModelKey, label: `${values.model.provider} · ${values.model.model} (${t('staleValue')})`, provider: values.model.provider, model: values.model.model })
+      }
+      const presetOptions = (data.presets || []).filter(row => row.broken === undefined).map(row => ({ id: row.id, label: row.name || row.id }))
+      if (values.preset && !presetOptions.some(option => option.id === values.preset)) presetOptions.unshift({ id: values.preset, label: `${values.preset} (${t('staleValue')})` })
+      const permissionOptions = (data.permissionCatalog.defaultOptions || []).map(option => ({ id: option.value, label: option.name }))
+      if (values.permission && !permissionOptions.some(option => option.id === values.permission)) permissionOptions.unshift({ id: values.permission, label: `${values.permission} (${t('staleValue')})` })
+
+      const modelDirty = values.model.provider !== saved.model.provider || values.model.model !== saved.model.model
+        || (values.model.reasoningEffort || '') !== (saved.model.reasoningEffort || '')
+      const presetDirty = values.preset !== saved.preset
+      const permissionDirty = values.permission !== saved.permission
+      const pendingCount = Number(Boolean(modelDirty || follow.model || follow.reasoning)) + Number(Boolean(presetDirty || follow.preset))
+        + Number(Boolean(permissionDirty || follow.permission))
+      const dirty = pendingCount > 0
+      const updateDraft = (field, value) => setState(current => current.kind === 'ready'
+        ? {
+          ...current,
+          values: { ...current.values, [field]: value },
+          follow: { ...current.follow, ...(field === 'model' ? { model: false, reasoning: false } : field === 'permission' ? { permission: false } : { preset: false }) },
+          errors: { ...current.errors, [field]: null },
+        }
+        : current)
+      const setFollow = field => setState(current => current.kind === 'ready'
+        ? { ...current, follow: { ...current.follow, [field]: true }, errors: {} }
+        : current)
+      const discard = () => setState(current => current.kind === 'ready' ? { ...current, values: current.saved, follow: {}, errors: {} } : current)
+
+      const failSave = async (field, message, conflict) => {
+        if (conflict) {
+          try {
+            const fresh = await readHostDefaults()
+            const freshValues = { model: fresh.model, preset: fresh.presetValue, permission: fresh.permissionValue }
+            setState({ kind: 'ready', data: fresh, values: freshValues, saved: freshValues, follow: { model: false, reasoning: false, permission: false }, saving: false, errors: { [field]: t('defaultsConflict') } })
+          } catch (error) {
+            setState(current => current.kind === 'ready' ? { ...current, saving: false, errors: { ...current.errors, [field]: `${t('defaultsConflict')} ${messageOf(error)}` } } : current)
+          }
+          return
+        }
+        setState(current => current.kind === 'ready' ? { ...current, saving: false, errors: { ...current.errors, [field]: t('defaultsSaveFailed').replace('{message}', message) } } : current)
+      }
+
+      const saveProfileDefaults = async () => {
+        if (!dirty || saving || !data.writable) return
+        setState(current => current.kind === 'ready' ? { ...current, saving: true, errors: {} } : current)
+        const next = values
+        let nextData = data
+        try {
+          if (modelDirty) {
+            const ops = [
+              { op: 'set', path: ['provider'], value: next.model.provider },
+              { op: 'set', path: ['model'], value: next.model.model },
+              next.model.reasoningEffort ? { op: 'set', path: ['reasoningEffort'], value: next.model.reasoningEffort } : { op: 'unset', path: ['reasoningEffort'] },
+            ]
+            const result = await mutateHostDefault(HOST_DEFAULTS.model, ops, data.modelView.revision)
+            if (!result.ok) return failSave('model', result.message, result.conflict)
+            nextData = { ...nextData, modelView: result.view }
+          }
+          if (values.preset !== saved.preset) {
+            const result = await mutateHostDefault(HOST_DEFAULTS.preset, [{ op: 'set', path: ['selectedDefault'], value: next.preset }], data.presetView.revision)
+            if (!result.ok) return failSave('preset', result.message, result.conflict)
+            nextData = { ...nextData, presetView: result.view }
+          }
+          if (permissionDirty) {
+            const result = await mutateHostDefault(HOST_DEFAULTS.permission, [{ op: 'set', path: ['defaultPreset'], value: next.permission }], data.permissionView.revision)
+            if (!result.ok) return failSave('permission', result.message, result.conflict)
+            nextData = { ...nextData, permissionView: result.view }
+          }
+          setState({ kind: 'ready', data: nextData, values: next, saved: next, follow: { model: false, reasoning: false, permission: false }, saving: false, errors: {} })
+          showToast('defaultsSaved')
+        } catch (error) {
+          setState(current => current.kind === 'ready' ? { ...current, saving: false, errors: { ...current.errors, general: t('defaultsSaveFailed').replace('{message}', messageOf(error)) } } : current)
+        }
+      }
+
+      const saveWorkspaceDefaults = async () => {
+        if (!dirty || saving || !data.writable || workspaceScope === undefined) return
+        const ops = []
+        if (follow.model) {
+          ops.push({ op: 'unset', key: 'model' }, { op: 'unset', key: 'reasoningEffort' })
+        } else if (modelDirty) {
+          if (values.model.provider && values.model.model) ops.push({ op: 'set', key: 'model', value: { provider: values.model.provider, model: values.model.model } })
+          ops.push(values.model.reasoningEffort ? { op: 'set', key: 'reasoningEffort', value: values.model.reasoningEffort } : { op: 'unset', key: 'reasoningEffort' })
+        } else if (follow.reasoning) {
+          ops.push({ op: 'unset', key: 'reasoningEffort' })
+        }
+        if (follow.preset) ops.push({ op: 'unset', key: 'agentPreset' })
+        else if (presetDirty) ops.push(values.preset ? { op: 'set', key: 'agentPreset', value: values.preset } : { op: 'unset', key: 'agentPreset' })
+        if (follow.permission) ops.push({ op: 'unset', key: 'permissionMode' })
+        else if (permissionDirty) ops.push({ op: 'set', key: 'permissionMode', value: values.permission })
+        if (ops.length === 0) return
+        setState(current => current.kind === 'ready' ? { ...current, saving: true, errors: {} } : current)
+        try {
+          const result = await wscRemote.request({ method: 'updateWorkspaceDefaults', workspaceId, workspaceRevision: state.scopeRevision, ops }, AbortSignal.timeout(20000))
+          if (!result.ok) {
+            if (result.code === 'revision-conflict') {
+              const snap = await readWorkspaceSnapshot(AbortSignal.timeout(10000))
+              if (snap) setState({ ...applyRead(state.data, snap), errors: { general: t('defaultsConflict') } })
+              else setState(current => current.kind === 'ready' ? { ...current, saving: false, errors: { general: t('defaultsConflict') } } : current)
+              return
+            }
+            setState(current => current.kind === 'ready' ? { ...current, saving: false, errors: { general: t('defaultsSaveFailed').replace('{message}', rpcMessage(result.code, 'saveFailed')) } } : current)
+            return
+          }
+          const snap = await readWorkspaceSnapshot(AbortSignal.timeout(10000))
+          if (snap) setState(applyRead(state.data, snap))
+          else setState(current => current.kind === 'ready' ? { ...current, saving: false } : current)
+          showToast('defaultsSaved')
+        } catch (error) {
+          setState(current => current.kind === 'ready' ? { ...current, saving: false, errors: { general: t('defaultsSaveFailed').replace('{message}', messageOf(error)) } } : current)
+        }
+      }
+
+      const saveAll = () => workspaceScope === undefined ? saveProfileDefaults() : saveWorkspaceDefaults()
+      const layerLabel = layer => {
+        if (!layer) return ''
+        if (layer.kind === 'workspace') return layer.title
+        if (layer.kind === 'profile') return t('layerProfile')
+        return t('layerDefault')
+      }
+      const layerBadge = (layer, fallbackSource) => workspaceScope === undefined
+        ? h(SourceBadge, { source: fallbackSource })
+        : h(SourceBadge, { source: layerLabel(layer) })
+      const row = (key, label, control, meta, note, error) => h('div', { className: 'dsh-wsc-setting', key },
         h('div', null,
-          h('div', { className: 'dsh-wsc-setting-label' }, row[0]),
-          h('div', { className: 'dsh-wsc-note' }, t('newSessionOnly'))),
-        h('div', { className: 'dsh-wsc-setting-meta' },
-          h('span', { className: 'dsh-wsc-badge' }, row[1]),
-          h(SourceBadge, { source: row[2] === 'profile' ? 'Profile' : t('hostDefault') })))))
+          h('div', { className: 'dsh-wsc-setting-label' }, label),
+          h('div', { className: 'dsh-wsc-note' }, t(note)),
+          error ? h('div', { className: 'dsh-wsc-note', role: 'alert' }, error) : null),
+        h('div', { className: 'dsh-wsc-setting-meta' }, control, meta))
+      const followButton = field => h('button', { className: 'dsh-wsc-secondary', type: 'button', disabled: saving, onClick: () => setFollow(field) }, t('followUpper'))
+      const ownLayer = layer => workspaceScope !== undefined && layer?.kind === 'workspace' && layer.workspaceId === workspaceId
+
+      const modelSelect = h('select', { className: 'dsh-wsc-select', value: selectedModelKey, disabled: saving || !data.writable || modelOptions.length === 0 || follow.model, onChange: event => {
+        const [provider, model] = event.target.value.split('\u0000')
+        const selected = findModel(data.modelCatalog, provider, model)
+        const reasoning = selected?.model?.reasoning
+        const nextEffort = reasoning?.efforts?.some(option => option.id === reasoning.defaultEffort) ? (reasoning.defaultEffort || '') : ''
+        updateDraft('model', { provider, model, reasoningEffort: nextEffort })
+      }, 'aria-label': t('model') },
+        modelOptions.map(option => h('option', { key: option.key, value: option.key }, option.label)))
+      const effortSelect = h('select', { className: 'dsh-wsc-select', value: values.model.reasoningEffort || '', disabled: saving || !data.writable || efforts.length === 0 || follow.model || follow.reasoning, onChange: event => updateDraft('model', { ...values.model, reasoningEffort: event.target.value }), 'aria-label': t('reasoningEffort') },
+        h('option', { value: '' }, t('reasoningDefault')), efforts.map(option => h('option', { key: option.id, value: option.id }, option.name)))
+      const presetSelectOptions = workspaceScope !== undefined && values.preset === ''
+        ? [{ id: '', label: t('followUpper') }, ...presetOptions]
+        : presetOptions
+      const presetSelect = h('select', { className: 'dsh-wsc-select', value: values.preset, disabled: saving || !data.writable || presetSelectOptions.length === 0 || follow.preset, onChange: event => updateDraft('preset', event.target.value), 'aria-label': t('agentPreset') }, presetSelectOptions.map(option => h('option', { key: option.id, value: option.id }, option.label)))
+      const permissionSelect = h('select', { className: 'dsh-wsc-select', value: values.permission, disabled: saving || !data.writable || permissionOptions.length === 0 || follow.permission, onChange: event => updateDraft('permission', event.target.value), 'aria-label': t('permissionMode') }, permissionOptions.map(option => h('option', { key: option.id, value: option.id }, option.label)))
+      return h(React.Fragment, null,
+        h('div', { className: 'dsh-wsc-banner' }, t('defaultsTiming')),
+
+        data.modelCatalog.failures?.length ? h('div', { className: 'dsh-wsc-alert' }, data.modelCatalog.failures.map(failure => `${failure.name}: ${failure.message}`).join(' · ')) : null,
+        row('model', t('model'), modelSelect,
+          h('div', { className: 'dsh-wsc-inline' }, layerBadge(defaults?.model?.layer, userHas(data.modelView, 'model') || userHas(data.modelView, 'provider') ? t('profileOverride') : t('hostDefault')),
+            workspaceScope === undefined || !ownLayer(defaults?.model?.layer) || follow.model ? null : followButton('model')),
+          'modelLiveUntilRecorded', state.errors.model),
+        row('reasoning', t('reasoningEffort'), effortSelect,
+          h('div', { className: 'dsh-wsc-inline' }, layerBadge(defaults?.reasoningEffort?.layer, userHas(data.modelView, 'reasoningEffort') ? t('profileOverride') : t('hostDefault')),
+            workspaceScope === undefined || !ownLayer(defaults?.reasoningEffort?.layer) || follow.reasoning ? null : followButton('reasoning')),
+          'modelLiveUntilRecorded', state.errors.model),
+        row('preset', t('agentPreset'), presetSelect,
+          h('div', { className: 'dsh-wsc-inline' }, layerBadge(defaults?.agentPreset?.layer, userHas(data.presetView, 'selectedDefault') ? t('profileOverride') : t('hostDefault')),
+            workspaceScope === undefined || !ownLayer(defaults?.agentPreset?.layer) || follow.preset ? null : followButton('preset')),
+          'newSessionOnly', state.errors.preset),
+        row('permission', t('permissionMode'), permissionSelect,
+          h('div', { className: 'dsh-wsc-inline' }, layerBadge(defaults?.permissionMode?.layer, userHas(data.permissionView, 'defaultPreset') ? t('profileOverride') : t('hostDefault')),
+            workspaceScope === undefined || !ownLayer(defaults?.permissionMode?.layer) || follow.permission ? null : followButton('permission')),
+          'newSessionOnly', state.errors.permission),
+        state.errors.general ? h('div', { className: 'dsh-wsc-note', role: 'alert' }, state.errors.general) : null,
+        h('div', { className: 'dsh-wsc-note' }, t('defaultsReserved')),
+        h('div', { className: 'dsh-wsc-savebar' },
+          h('span', { className: 'dsh-wsc-savebar-text' }, dirty ? t('pendingChanges').replace('{count}', String(pendingCount)) : t('noPendingChanges')),
+          h('div', { className: 'dsh-wsc-savebar-actions' },
+            dirty ? h('button', { className: 'dsh-wsc-secondary', type: 'button', disabled: saving, onClick: discard }, t('discardChanges')) : null,
+            h('button', { className: 'dsh-wsc-primary', type: 'button', disabled: !dirty || saving || !data.writable, onClick: () => { void saveAll() } }, t('saveChanges')))))
     }
 
     function SkillsTab({ snapshot }) {
@@ -609,16 +1029,16 @@ window.__ModuleLoader__.load({
             h('span', { className: 'dsh-wsc-badge' }, t('conflictBadge'))))))
     }
 
-    function WorkspaceSection() {
+    function WorkspaceSection({ workspaceName, workspaceId }) {
       const [tab, setTab] = React.useState('general')
       const [toast, setToast] = React.useState('')
       const version = React.useSyncExternalStore(subscribe, getPolicyVersion)
-      const { state, retry } = useSnapshot(remote, version)
+      const { state, retry } = useSnapshot(wscRemote, version, workspaceId)
       const t = useTranslate()
       const diagnosticCount = state.kind === 'ready' ? state.value.diagnostics.length : 0
       React.useEffect(() => { if (!toast) return undefined; const timer = setTimeout(() => setToast(''), 1800); return () => clearTimeout(timer) }, [toast])
       const renderTab = snapshot => {
-        if (tab === 'general') return h(GeneralTab, { snapshot })
+        if (tab === 'general') return h(GeneralTab, { showToast: setToast, snapshot })
         if (tab === 'tools') return h(ToolsTab, { snapshot, refresh: retry, showToast: setToast })
         if (tab === 'skills') return h(SkillsTab, { snapshot })
         return h(DiagnosticsTab, { snapshot })
@@ -629,17 +1049,24 @@ window.__ModuleLoader__.load({
       }, label, count > 0 ? h('span', { className: 'dsh-wsc-count' }, count) : null)
       return h('section', { className: 'dsh-wsc-page dsh-wsc-root', 'aria-label': t('settingsTitle') },
         h('div', { className: 'dsh-wsc-lead' },
-          h('div', { className: 'dsh-wsc-pills' }, h(Pill, null, t('profileScope')), h(Pill, null, t('workspaceUnbound'))),
+          h('div', { className: 'dsh-wsc-pills' }, h(Pill, null, t('profileScope')),
+            typeof workspaceName === 'string' && workspaceName !== '' ? h(Pill, null, t('workspaceContext').replace('{name}', workspaceName)) : null),
           h('p', { className: 'dsh-wsc-intro' }, t('intro'))),
         h('div', { className: 'dsh-wsc-tabs', role: 'tablist', 'aria-label': t('settingsTitle') },
           selectTab('general', t('tabGeneral')), selectTab('tools', t('tabTools')), selectTab('skills', t('tabSkills')), selectTab('diagnostics', t('tabDiagnostics'), diagnosticCount)),
         h('div', { className: 'dsh-wsc-panel' }, h(SnapshotContent, { state, retry }, renderTab)),
-        toast ? h('div', { className: 'dsh-wsc-toast', role: toast === 'saved' ? 'status' : 'alert' }, t(toast)) : null)
+        toast ? h('div', { className: 'dsh-wsc-toast', role: (toast === 'saved' || toast === 'defaultsSaved') ? 'status' : 'alert' }, t(toast)) : null)
     }
 
     return {
-      inject: ['slots'],
+      inject: ['slots', 'remote'],
       apply(ctx) {
+        hostRemote = {
+          get settings() { return ctx.get('remote.settings') },
+          get session() { return ctx.get('remote.session') },
+          get agentPresets() { return ctx.get('remote.agentPresets') },
+          get permissionPresets() { return ctx.get('remote.permissionPresets') },
+        }
         const localeService = ctx.get('locale')
         locale = localeService
         translate = localeService?.bind('dsh-wsc')
@@ -649,6 +1076,26 @@ window.__ModuleLoader__.load({
         }
         ctx.effect(() => insertStyles(css), 'dsh-wsc.styles')
         ctx.slots.inject('settings.section', () => ctx.slots.register({ name: 'settings.section', id: 'dsh-wsc', order: 55, label: () => (translate ?? translateFallback)('settingsTitle') }, WorkspaceSection))
+        ctx.slots.inject('settings.section.icon', () => ctx.slots.register({ name: 'settings.section.icon', id: 'dsh-wsc' }, SettingsSectionIcon))
+        ctx.slots.inject('contextMenu.icon', () => ctx.slots.register({ name: 'contextMenu.icon', key: 'dsh-wsc.open' }, WorkspaceEntryIcon))
+        ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'dsh-wsc.dialog', label: () => (translate ?? translateFallback)('configTitle') }, ConfigDialog))
+        ctx.inject(['contextMenus'], scope => {
+          scope.effect(() => {
+            const menus = scope.get('contextMenus')
+            if (!menus || typeof menus.register !== 'function') return undefined
+            return menus.register({
+              id: 'dsh-wsc.open',
+              target: 'workspace',
+              order: 120,
+              resolve: target => [{
+                id: 'open',
+                label: (translate ?? translateFallback)('menuOpen'),
+                icon: { key: 'dsh-wsc.open' },
+                run: () => openConfigDialog(target?.displayTitle, target?.workspaceId),
+              }],
+            })
+          }, 'dsh-wsc.workspace-menu')
+        })
         ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({ name: 'conversation.composer.dock', id: 'dsh-wsc-status', order: 20 }, DockStatus))
       },
     }

@@ -42,13 +42,15 @@ export interface ObservedRegistration {
 export interface SourceAttribution {
   /** The resolved source observed for a tool name, if any. */
   sourceOf(name: string): CatalogSource | undefined
+  /** How many tool names this Host process has observed a source for. */
+  count(): number
   /** Restore the wrapped registry method. Idempotent. */
   dispose(): void
 }
 
 /** A no-op attribution used when the feature is disabled. */
 export function disabledSourceAttribution(): SourceAttribution {
-  return { sourceOf: () => undefined, dispose: () => undefined }
+  return { sourceOf: () => undefined, count: () => 0, dispose: () => undefined }
 }
 
 /** Unwrap a Cordis shadow/traceable proxy to the original service object. */
@@ -56,6 +58,29 @@ function unwrap(value: unknown): ToolsRegistryLike | undefined {
   if (value === null || typeof value !== 'object' && typeof value !== 'function') return undefined
   const original = (value as ToolsRegistryLike)[ORIGINAL]
   return (original ?? value) as ToolsRegistryLike
+}
+
+/** Registry-anchored memory, shared by every activation of this Host process. */
+const SHARED_SOURCES = Symbol.for('dsh-wsc.source-attribution')
+
+type RegistryWithSources = ToolsRegistryLike & { [SHARED_SOURCES]?: Map<string, CatalogSource> }
+
+/**
+ * Read the observed map from the registry object instead of the plugin
+ * activation. A Host hot reload replaces this module and re-applies the plugin
+ * while the tools service keeps running, so anchoring the map on the registry
+ * preserves registration-time evidence for tools that will never register
+ * again in this process.
+ * @param raw - the unwrapped tools registry.
+ * @returns the map shared by every activation that wraps this registry.
+ */
+function sharedSources(raw: ToolsRegistryLike): Map<string, CatalogSource> {
+  const registry = raw as RegistryWithSources
+  const existing = registry[SHARED_SOURCES]
+  if (existing !== undefined) return existing
+  const created = new Map<string, CatalogSource>()
+  registry[SHARED_SOURCES] = created
+  return created
 }
 
 /** Accept only a concrete non-empty name; root carries no owner. */
@@ -106,7 +131,8 @@ export function sourceFromRegistration(observed: ObservedRegistration): CatalogS
  * attributable evidence.
  *
  * The wrapper records a source only; it never changes the registration result,
- * and it restores the original method on disposal.
+ * and it restores the original method on disposal. Observed sources outlive the
+ * activation: the map lives on the registry so a hot reload keeps them.
  * @param ctx - the plugin context that owns the registry.
  * @param enabled - whether to install the wrapper at all.
  * @returns the observer, including its restore hook.
@@ -121,7 +147,7 @@ export function installSourceAttribution(ctx: Context, enabled: boolean): Source
   }
   const previous = raw?.register
   if (raw === undefined || typeof previous !== 'function') return disabledSourceAttribution()
-  const sources = new Map<string, CatalogSource>()
+  const sources = sharedSources(raw)
   const wrapped = function (this: CallerLike, ...args: unknown[]): unknown {
     const definition = args[0] as { name?: unknown; plugin?: unknown } | undefined
     const name = typeof definition?.name === 'string' ? definition.name : undefined
@@ -138,9 +164,9 @@ export function installSourceAttribution(ctx: Context, enabled: boolean): Source
   raw.register = wrapped
   return {
     sourceOf: name => sources.get(name),
+    count: () => sources.size,
     dispose() {
       if (raw.register === wrapped) raw.register = previous
-      sources.clear()
     },
   }
 }

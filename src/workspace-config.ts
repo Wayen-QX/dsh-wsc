@@ -1,5 +1,6 @@
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import { z } from 'zod'
+import { resolveLayered, type ConfigLayer } from './layers.ts'
 
 /** The two supported tool exposure policies. */
 export const toolExposureSchema = z.enum(['on-demand', 'resident'])
@@ -80,49 +81,55 @@ export type WorkspaceConfigDomain = typeof workspaceConfigDomain
 
 export type ConfigSource = 'workspace' | 'profile' | 'default'
 
-export interface EffectiveValue<T> {
-  readonly value: T
-  readonly source: ConfigSource
-  readonly explicit: boolean
-}
-
 export interface EffectiveToolPolicy {
   readonly name: string
   readonly exposure: ToolExposure
   readonly source: ConfigSource
   readonly explicit: boolean
+  /** The ordered layer that supplied the effective value. */
+  readonly layer: ConfigLayer
 }
 
-/** Resolve one field with Workspace explicit value taking precedence. */
-export function resolveField<T>(
-  workspace: T | undefined,
-  profile: T | undefined,
-  fallback: T,
-): EffectiveValue<T> {
-  if (workspace !== undefined) return { value: workspace, source: 'workspace', explicit: true }
-  if (profile !== undefined) return { value: profile, source: 'profile', explicit: true }
-  return { value: fallback, source: 'default', explicit: false }
-}
-
-/** Resolve one tool with Workspace → Profile → on-demand precedence. */
+/**
+ * Resolve one tool through the ordered layer chain.
+ * @param name - exact Host tool name.
+ * @param layers - deepest workspace layer first, then Profile and default.
+ * @param overrideOf - reads one workspace's stored override.
+ * @param profile - the Profile configuration.
+ * @returns the effective exposure and the layer that supplied it.
+ */
 export function resolveToolPolicy(
   name: string,
-  workspace: WorkspaceOverride | undefined,
+  layers: readonly ConfigLayer[],
+  overrideOf: (workspaceId: string) => WorkspaceOverride | undefined,
   profile: ProfileConfig,
 ): EffectiveToolPolicy {
-  const workspaceValue = workspace?.tools[name]
-  const profileValue = profile.tools[name]
-  const resolved = resolveField<ToolExposure>(workspaceValue, profileValue, 'on-demand')
-  return { name, exposure: resolved.value, source: resolved.source, explicit: resolved.explicit }
+  const resolved = resolveLayered<ToolExposure>(
+    layers,
+    layer => {
+      if (layer.kind === 'workspace') return overrideOf(layer.workspaceId)?.tools[name]
+      if (layer.kind === 'profile') return profile.tools[name]
+      return undefined
+    },
+    'on-demand',
+  )
+  return {
+    name,
+    exposure: resolved.value,
+    source: resolved.layer.kind,
+    explicit: resolved.layer.kind !== 'default',
+    layer: resolved.layer,
+  }
 }
 
-/** Resolve a set of tool names without inventing group membership. */
+/** Resolve a set of tool names through the same layer chain, without inventing group membership. */
 export function resolveToolPolicies(
   names: readonly string[],
-  workspace: WorkspaceOverride | undefined,
+  layers: readonly ConfigLayer[],
+  overrideOf: (workspaceId: string) => WorkspaceOverride | undefined,
   profile: ProfileConfig,
 ): EffectiveToolPolicy[] {
-  return names.map(name => resolveToolPolicy(name, workspace, profile))
+  return names.map(name => resolveToolPolicy(name, layers, overrideOf, profile))
 }
 
 /** Set or remove one Profile policy without mutating the stored object. */

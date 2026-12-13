@@ -11,13 +11,28 @@ const row = (name: string, source: CatalogSource = UNKNOWN_CATALOG_SOURCE) => ({
 const plugin = (id: string): CatalogSource => ({ kind: 'plugin', id, label: 'Shared display name', confidence: 'verified' })
 const sample = () => [row('alpha', plugin('first')), row('beta', plugin('first')), row('other', plugin('second')), row('unattributed')]
 
-function fixture(storage = true, rows = [row(fixtureTool)], sessionState?: (sessionId: string, signal: AbortSignal) => Promise<WscSessionState | undefined>) {
+function fixture(
+  storage = true,
+  rows = [row(fixtureTool)],
+  sessionState?: (sessionId: string, signal: AbortSignal) => Promise<WscSessionState | undefined>,
+  workspaces?: () => {
+    get(id: string): { id: string, path: string, title: string } | undefined
+    list(): readonly { id: string, path: string, title: string }[]
+  },
+  hostDefaults?: () => {
+    model?: { provider: string, model: string, reasoningEffort?: string }
+    permissionMode?: string
+    agentPreset?: string
+  },
+) {
   const store = new WorkspaceConfigStore(createMemoryWorkspaceConfigDomain())
   const save = vi.spyOn(store, 'saveProfile')
   const gateway = new DshWscGateway(new Context(), {
     store: async () => storage ? store : undefined,
     catalog: () => rows,
     ...(sessionState ? { sessionState } : {}),
+    ...(workspaces ? { workspaces } : {}),
+    ...(hostDefaults ? { hostDefaults } : {}),
   })
   const call = (payload: unknown) => gateway.handleRequest(new Request('http://localhost/api/dsh-wsc', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
@@ -85,7 +100,7 @@ describe('Workspace Control Host RPC', () => {
 
   it('applies the whole source block in one write, reports mixed policy and can restore the defaults', async () => {
     const { store, save, call } = fixture(true, sample())
-    expect(await (await call({ ...write, name: 'alpha' })).json()).toEqual({ ok: true })
+    expect(await (await call({ ...write, name: 'alpha' })).json()).toEqual({ ok: true, revision: 1, changedCount: 1 })
     const before = await (await call({ method: 'snapshot' })).json()
     expect(before.value.sourceBlocks).toContainEqual(expect.objectContaining({ id: 'plugin:first', exposure: 'mixed' }))
     save.mockClear()
@@ -123,6 +138,173 @@ describe('Workspace Control Host RPC', () => {
     expect(await changed.json()).toEqual({ ok: false, code: 'source-block-changed' })
     expect(save).not.toHaveBeenCalled()
     expect(store.profile()).toMatchObject({ revision: 0, tools: {} })
+  })
+
+  it('serves the workspace scope with its ancestor chain and per-tool layers', async () => {
+    const directories = [
+      { id: 'parent', path: '/work/repo', title: 'Parent' },
+      { id: 'child', path: '/work/repo/app', title: 'Child' },
+    ]
+    const directory = {
+      get: (id: string) => directories.find(candidate => candidate.id === id),
+      list: () => directories,
+    }
+    const { store, call } = fixture(true, [row(fixtureTool)], undefined, () => directory)
+    const override = (workspaceId: string, revision: number, tools: Record<string, 'resident' | 'on-demand'>) =>
+      ({ schemaVersion: 1 as const, workspaceId, revision, tools, defaults: {}, skills: {} })
+    await store.saveWorkspace(override('parent', 1, { [fixtureTool]: 'resident' }), 0)
+    await store.saveWorkspace(override('child', 1, { [fixtureTool]: 'on-demand' }), 0)
+    const reply = await (await call({ method: 'snapshot', workspaceId: 'child' })).json()
+    expect(reply.value.scope).toMatchObject({
+      kind: 'workspace', workspaceId: 'child', title: 'Child', revision: 1,
+      chain: [{ workspaceId: 'child', title: 'Child' }, { workspaceId: 'parent', title: 'Parent' }],
+    })
+    expect(reply.value.tools[0]).toMatchObject({
+      exposure: 'on-demand', sourceLayer: 'workspace',
+      layer: { kind: 'workspace', workspaceId: 'child', title: 'Child' },
+    })
+    expect(store.profile().revision).toBe(0)
+  })
+
+  it('writes and resets only the target workspace override and protects its revision', async () => {
+    const directories = [
+      { id: 'parent', path: '/work/repo', title: 'Parent' },
+      { id: 'child', path: '/work/repo/app', title: 'Child' },
+    ]
+    const directory = {
+      get: (id: string) => directories.find(candidate => candidate.id === id),
+      list: () => directories,
+    }
+    const { store, call } = fixture(true, [row(fixtureTool)], undefined, () => directory)
+    const override = (workspaceId: string, revision: number, tools: Record<string, 'resident' | 'on-demand'>) =>
+      ({ schemaVersion: 1 as const, workspaceId, revision, tools, defaults: {}, skills: {} })
+    await store.saveWorkspace(override('parent', 1, { [fixtureTool]: 'resident' }), 0)
+    await store.saveWorkspace(override('child', 1, { [fixtureTool]: 'on-demand' }), 0)
+
+    const write = await call({ method: 'setToolPolicy', name: fixtureTool, exposure: 'resident', workspaceId: 'child', workspaceRevision: 1 })
+    expect(await write.json()).toMatchObject({ ok: true, revision: 2, workspaceId: 'child' })
+    expect(store.workspace('child')?.tools[fixtureTool]).toBe('resident')
+    expect(store.workspace('parent')?.revision).toBe(1)
+    expect(store.profile().revision).toBe(0)
+
+    const stale = await call({ method: 'setToolPolicy', name: fixtureTool, exposure: 'follow', workspaceId: 'child', workspaceRevision: 1 })
+    expect(stale.status).toBe(409)
+    expect(await stale.json()).toEqual({ ok: false, code: 'revision-conflict' })
+
+    const reset = await call({ method: 'setToolPolicy', name: fixtureTool, exposure: 'follow', workspaceId: 'child', workspaceRevision: 2 })
+    expect(await reset.json()).toMatchObject({ ok: true, revision: 3, changedCount: 1 })
+    expect(store.workspace('child')?.tools[fixtureTool]).toBeUndefined()
+    const follow = await (await call({ method: 'snapshot', workspaceId: 'child' })).json()
+    expect(follow.value.tools[0]).toMatchObject({ exposure: 'resident', layer: { kind: 'workspace', workspaceId: 'parent' } })
+
+    expect((await call({ method: 'snapshot', workspaceId: 'missing' })).status).toBe(404)
+    expect(await (await call({ method: 'snapshot', workspaceId: 'missing' })).json()).toEqual({ ok: false, code: 'unknown-workspace' })
+  })
+
+  it('disambiguates duplicate workspace titles with the path tail', async () => {
+    const directories = [
+      { id: 'a', path: '/work/shared', title: 'Shared' },
+      { id: 'b', path: '/work/shared/app', title: 'Shared' },
+    ]
+    const directory = {
+      get: (id: string) => directories.find(candidate => candidate.id === id),
+      list: () => directories,
+    }
+    const { call } = fixture(true, [row(fixtureTool)], undefined, () => directory)
+    const reply = await (await call({ method: 'snapshot', workspaceId: 'b' })).json()
+    expect(reply.value.scope.chain.map((entry: { title: string }) => entry.title)).toEqual(['Shared · app', 'Shared · shared'])
+  })
+
+  it('serves layered workspace defaults and writes or resets them by workspace revision', async () => {
+    const directories = [
+      { id: 'parent', path: '/work/repo', title: 'Parent' },
+      { id: 'child', path: '/work/repo/app', title: 'Child' },
+    ]
+    const directory = {
+      get: (id: string) => directories.find(candidate => candidate.id === id),
+      list: () => directories,
+    }
+    const { store, call } = fixture(true, [row(fixtureTool)], undefined, () => directory, () => ({
+      model: { provider: 'host-provider', model: 'host-model', reasoningEffort: 'medium' },
+      permissionMode: 'read-only',
+    }))
+    const override = (workspaceId: string, revision: number, defaults: Record<string, unknown>) =>
+      ({ schemaVersion: 1 as const, workspaceId, revision, tools: {}, defaults, skills: {} })
+    await store.saveWorkspace(override('parent', 1, { permissionMode: 'workspace-write' }), 0)
+    await store.saveWorkspace(override('child', 1, { model: { provider: 'deepseek-account', model: 'deepseek-flash' } }), 0)
+
+    const before = await (await call({ method: 'snapshot', workspaceId: 'child' })).json()
+    expect(before.value.defaults.model).toMatchObject({
+      value: { provider: 'deepseek-account', model: 'deepseek-flash' },
+      layer: { kind: 'workspace', workspaceId: 'child' },
+    })
+    expect(before.value.defaults.permissionMode).toMatchObject({
+      value: 'workspace-write', layer: { kind: 'workspace', workspaceId: 'parent' },
+    })
+    expect(before.value.defaults.reasoningEffort).toMatchObject({ layer: { kind: 'profile' } })
+
+    const saved = await call({
+      method: 'updateWorkspaceDefaults', workspaceId: 'child', workspaceRevision: 1,
+      ops: [
+        { op: 'set', key: 'model', value: { provider: 'deepseek-account', model: 'deepseek-pro' } },
+        { op: 'set', key: 'reasoningEffort', value: 'high' },
+        { op: 'set', key: 'permissionMode', value: 'danger-full-access' },
+      ],
+    })
+    expect(await saved.json()).toMatchObject({ ok: true, revision: 2 })
+    expect(store.workspace('child')?.defaults).toMatchObject({
+      model: { provider: 'deepseek-account', model: 'deepseek-pro' }, reasoningEffort: 'high', permissionMode: 'danger-full-access',
+    })
+    expect(store.workspace('parent')?.revision).toBe(1)
+
+    const reset = await call({
+      method: 'updateWorkspaceDefaults', workspaceId: 'child', workspaceRevision: 2,
+      ops: [{ op: 'unset', key: 'permissionMode' }, { op: 'unset', key: 'model' }],
+    })
+    expect(await reset.json()).toMatchObject({ ok: true, revision: 3 })
+    const after = await (await call({ method: 'snapshot', workspaceId: 'child' })).json()
+    expect(after.value.defaults.permissionMode).toMatchObject({ value: 'workspace-write', layer: { kind: 'workspace', workspaceId: 'parent' } })
+    expect(after.value.defaults.model).toMatchObject({ value: { provider: 'host-provider', model: 'host-model' }, layer: { kind: 'profile' } })
+
+    const stale = await call({ method: 'updateWorkspaceDefaults', workspaceId: 'child', workspaceRevision: 1, ops: [{ op: 'unset', key: 'reasoningEffort' }] })
+    expect(stale.status).toBe(409)
+    const invalid = await call({ method: 'updateWorkspaceDefaults', workspaceId: 'child', workspaceRevision: 3, ops: [{ op: 'set', key: 'model', value: { provider: 'only' } }] })
+    expect(invalid.status).toBe(400)
+    expect((await call({ method: 'updateWorkspaceDefaults', workspaceId: 'missing', workspaceRevision: 0, ops: [{ op: 'unset', key: 'model' }] })).status).toBe(404)
+  })
+
+  it('serves the Agent Preset layer and writes or resets it per workspace', async () => {
+    const directories = [
+      { id: 'parent', path: '/work/repo', title: 'Parent' },
+      { id: 'child', path: '/work/repo/app', title: 'Child' },
+    ]
+    const directory = {
+      get: (id: string) => directories.find(candidate => candidate.id === id),
+      list: () => directories,
+    }
+    const { store, call } = fixture(true, [row(fixtureTool)], undefined, () => directory, () => ({ agentPreset: 'standard' }))
+    const override = (workspaceId: string, revision: number, defaults: Record<string, unknown>) =>
+      ({ schemaVersion: 1 as const, workspaceId, revision, tools: {}, defaults, skills: {} })
+
+    const inherited = await (await call({ method: 'snapshot', workspaceId: 'child' })).json()
+    expect(inherited.value.defaults.agentPreset).toEqual({ value: 'standard', layer: { kind: 'profile' } })
+
+    await store.saveWorkspace(override('parent', 1, { agentPreset: 'ptc' }), 0)
+    const fromParent = await (await call({ method: 'snapshot', workspaceId: 'child' })).json()
+    expect(fromParent.value.defaults.agentPreset).toMatchObject({ value: 'ptc', layer: { kind: 'workspace', workspaceId: 'parent' } })
+
+    await store.saveWorkspace(override('child', 1, {}), 0)
+    const saved = await call({ method: 'updateWorkspaceDefaults', workspaceId: 'child', workspaceRevision: 1, ops: [{ op: 'set', key: 'agentPreset', value: 'review' }] })
+    expect(await saved.json()).toMatchObject({ ok: true, revision: 2 })
+    expect(store.workspace('child')?.defaults).toMatchObject({ agentPreset: 'review' })
+    expect((await (await call({ method: 'snapshot', workspaceId: 'child' })).json()).value.defaults.agentPreset)
+      .toMatchObject({ value: 'review', layer: { kind: 'workspace', workspaceId: 'child' } })
+
+    const reset = await call({ method: 'updateWorkspaceDefaults', workspaceId: 'child', workspaceRevision: 2, ops: [{ op: 'unset', key: 'agentPreset' }] })
+    expect(await reset.json()).toMatchObject({ ok: true, revision: 3 })
+    expect((await (await call({ method: 'snapshot', workspaceId: 'child' })).json()).value.defaults.agentPreset)
+      .toMatchObject({ value: 'ptc', layer: { kind: 'workspace', workspaceId: 'parent' } })
+    expect((await call({ method: 'updateWorkspaceDefaults', workspaceId: 'child', workspaceRevision: 3, ops: [{ op: 'set', key: 'agentPreset', value: 7 }] })).status).toBe(400)
   })
 
   it('preserves Profile snapshots and isolates read-only Session observation by requested id', async () => {

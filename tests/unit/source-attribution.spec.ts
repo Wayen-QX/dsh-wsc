@@ -73,14 +73,24 @@ describe('source attribution', () => {
     attribution.dispose()
   })
 
-  it('restores the registry method and forgets sources on dispose', () => {
+  it('restores the registry method and keeps observed sources for the next activation', () => {
     const { ctx, raw } = fixture()
     const attribution = installSourceAttribution(ctx, true)
     const wrapped = raw.register
     raw.register.call(caller({ name: 'dsh-knowledge', entry: { options: { id: 'knowledge', name: 'dsh-knowledge' } } }), { name: 'tool_a' })
+    expect(attribution.count()).toBe(1)
     attribution.dispose()
     expect(raw.register).not.toBe(wrapped)
-    expect(attribution.sourceOf('tool_a')).toBeUndefined()
+    // A Hot reload re-applies the plugin after the other tools already registered;
+    // the map lives on the registry, so verified sources survive the re-apply.
+    expect(attribution.sourceOf('tool_a')).toMatchObject({ kind: 'plugin', id: 'dsh-knowledge' })
+    const again = installSourceAttribution(ctx, true)
+    expect(again.sourceOf('tool_a')).toMatchObject({ kind: 'plugin', id: 'dsh-knowledge' })
+    expect(again.count()).toBe(1)
+    raw.register.call(caller({ name: 'dsh-tool-fs', entry: { options: { id: 'tool-fs', name: '@deepseek-ai/dsh-tool-fs' } } }), { name: 'read' })
+    expect(again.sourceOf('read')).toMatchObject({ kind: 'host', id: '@deepseek-ai/dsh-tool-fs' })
+    expect(again.count()).toBe(2)
+    again.dispose()
   })
 
   it('does not install when disabled', () => {
@@ -89,6 +99,7 @@ describe('source attribution', () => {
     const original = raw.register
     expect(raw.register).toBe(original)
     expect(attribution.sourceOf('anything')).toBeUndefined()
+    expect(attribution.count()).toBe(0)
   })
 
   it('maps observed registrations by package and entry namespace only', () => {

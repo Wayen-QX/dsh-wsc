@@ -20,6 +20,7 @@ import { ToolSearchEngine } from './engine.ts'
 import { BRIDGE_NAMES, registerBridgeTools, type BridgeDeps } from './bridge.ts'
 import { registerManagementTools, registerSetupSkill } from './setup.ts'
 import { openWorkspaceConfigStore, StoredWorkspacePolicyProvider, type AgentWorkspaceLike, type StorageDomainLike, type WorkspaceConfigStore, type WorkspaceRegistryLike } from './config-store.ts'
+import { applyWorkspaceSessionDefaults, reassertWorkspacePreset, type SessionDefaultAgent, type SessionDefaultPermission, type SessionDefaultPreset } from './session-defaults.ts'
 import { DshWscGateway } from './gateway.ts'
 import { unionToolCatalog } from './catalog.ts'
 import { installSourceAttribution } from './source-attribution.ts'
@@ -75,6 +76,9 @@ export function apply(ctx: Context, config: ToolSearchConfig): ToolSearchEngine 
   }
   const attribution = installSourceAttribution(ctx, config.sourceAttribution !== 'off')
   ctx.effect(() => () => attribution.dispose(), 'dsh-wsc.source-attribution')
+  if (config.sourceAttribution !== 'off' && attribution.count() === 0 && ctx.tools.definitions().length > 0) {
+    ctx.logger.warn('dsh-wsc: no tool source was observed before this activation; restart `dsh web` to restore verified attribution')
+  }
   const sourceOf = (toolName: string) => attribution.sourceOf(toolName)
   const liveAgentScopes = () => {
     const agents = services.get('agents') as { list?: () => readonly object[] } | undefined
@@ -85,9 +89,97 @@ export function apply(ctx: Context, config: ToolSearchConfig): ToolSearchEngine 
     }
   }
   const engine = new ToolSearchEngine(ctx, config, store, workspacePolicy, sourceOf)
+  const applyDefaultsForAgent = async (agent: unknown): Promise<void> => {
+    const pending = getPolicyStore()
+    const policy = await pending
+    if (policy === undefined || policyStore !== pending) return
+    await applyWorkspaceSessionDefaults({
+      agent: agent as SessionDefaultAgent,
+      store: policy,
+      registry: services.get('workspaceRegistry') as WorkspaceRegistryLike | undefined,
+      permission: services.get('permissionPresets') as SessionDefaultPermission | undefined,
+      preset: services.get('agentPresets') as SessionDefaultPreset | undefined,
+      warn: message => ctx.logger.warn(message),
+    })
+  }
+  // The listener returns its promise so creation waits: an Agent Preset rebind is
+  // asynchronous, and a session that sends its first request immediately would
+  // otherwise reach the Host's first-turn lock before the preset settles.
+  ctx.effect(() => ctx.on('agent/created', ({ agent }) => applyDefaultsForAgent(agent)
+    .catch(error => ctx.logger.warn(`dsh-wsc: workspace session defaults listener failed: ${String(error)}`))
+    .then(() => undefined)), 'dsh-wsc.workspace-session-defaults-listener')
+  const hostDefaultPreset = (): string | undefined => {
+    const presets = services.get('agentPresets') as { defaultId?: unknown } | undefined
+    return typeof presets?.defaultId === 'string' && presets.defaultId !== '' ? presets.defaultId : undefined
+  }
+  const correctPresetForSession = async (session: unknown, agent: unknown, value: string): Promise<void> => {
+    const pending = getPolicyStore()
+    const policy = await pending
+    if (policy === undefined || policyStore !== pending) return
+    await reassertWorkspacePreset({
+      session: session as Parameters<typeof reassertWorkspacePreset>[0]['session'],
+      agent,
+      value,
+      store: policy,
+      registry: services.get('workspaceRegistry') as WorkspaceRegistryLike | undefined,
+      hostDefault: hostDefaultPreset(),
+      preset: services.get('agentPresets') as SessionDefaultPreset | undefined,
+      warn: message => ctx.logger.warn(message),
+    })
+  }
+  // The Host rebinds a reused blank Session to its own default preset, which would
+  // silently drop a workspace layer choice; restore that layer instead.
+  ctx.effect(() => ctx.on('session/event', (session, event) => {
+    // `agent-preset/selected` is a log-only event from the preset registry, whose
+    // type augmentation is not part of this plugin's peer surface.
+    const appended = event as { readonly type: string, readonly data?: { readonly agentPreset?: unknown } }
+    if (appended.type !== 'agent-preset/selected') return
+    const value = appended.data?.agentPreset
+    if (typeof value !== 'string' || value === '') return
+    const agent = (services.get('agents') as { get?: (id: string) => unknown } | undefined)?.get?.(session.id)
+    if (agent === undefined) return
+    void correctPresetForSession(session, agent, value)
+      .catch(error => ctx.logger.warn(`dsh-wsc: workspace Agent Preset correction failed: ${String(error)}`))
+  }, { global: true }), 'dsh-wsc.workspace-preset-correction')
   ctx.plugin(DshWscGateway, {
     catalog: () => unionToolCatalog(ctx.tools, liveAgentScopes(), sourceOf), store: getPolicyStore,
     sessionState: (sessionId: string, signal: AbortSignal) => readWscSessionState(services, agent => engine.warmNamesFor(agent), sessionId, signal),
+    hostDefaults: () => {
+      const defaults = services.get('agentDefaultModel') as {
+        currentSelection?: () => { provider?: unknown, model?: unknown, reasoningEffort?: unknown }
+      } | undefined
+      const current = defaults?.currentSelection?.()
+      const permission = services.get('permissionPresets') as { catalog?: () => { defaultPreset?: unknown } } | undefined
+      const permissionMode = permission?.catalog?.()?.defaultPreset
+      const presets = services.get('agentPresets') as { defaultId?: unknown } | undefined
+      const agentPreset = presets?.defaultId
+      return {
+        ...(current && typeof current.provider === 'string' && typeof current.model === 'string'
+          ? {
+            model: {
+              provider: current.provider,
+              model: current.model,
+              ...(typeof current.reasoningEffort === 'string' && current.reasoningEffort !== ''
+                ? { reasoningEffort: current.reasoningEffort }
+                : {}),
+            },
+          }
+          : {}),
+        ...(typeof permissionMode === 'string' && permissionMode !== '' ? { permissionMode } : {}),
+        ...(typeof agentPreset === 'string' && agentPreset !== '' ? { agentPreset } : {}),
+      }
+    },
+    workspaces: () => {
+      const registry = services.get('workspaceRegistry') as {
+        get?: (id: string) => { id: string, path: string, title: string } | undefined
+        list?: () => readonly { id: string, path: string, title: string }[]
+      } | undefined
+      if (registry?.get === undefined || registry.list === undefined) return undefined
+      return {
+        get: (id: string) => registry.get?.(id),
+        list: () => registry.list?.() ?? [],
+      }
+    },
   })
 
   // dsh-tool-search may already be mounted in a profile. Its global bridge
