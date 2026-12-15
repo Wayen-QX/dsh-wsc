@@ -2,3 +2,20 @@ node_modules/
 lib/
 coverage/
 docs/verification/
+
+# Local environment, credentials, and editor state
+.env
+.env.*
+!.env.example
+.npmrc
+.idea/
+.vscode/
+.DS_Store
+
+# Local build, release, and runtime artifacts
+*.tgz
+*.log
+*.tsbuildinfo
+.dsh/
+.wsc-verify/
+.plugin-market-cache/
