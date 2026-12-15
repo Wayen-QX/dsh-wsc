@@ -20,7 +20,8 @@ import { ToolSearchEngine } from './engine.ts'
 import { BRIDGE_NAMES, registerBridgeTools, type BridgeDeps } from './bridge.ts'
 import { registerManagementTools, registerSetupSkill } from './setup.ts'
 import { openWorkspaceConfigStore, StoredWorkspacePolicyProvider, type AgentWorkspaceLike, type StorageDomainLike, type WorkspaceConfigStore, type WorkspaceRegistryLike } from './config-store.ts'
-import { applyWorkspaceSessionDefaults, reassertWorkspacePreset, type SessionDefaultAgent, type SessionDefaultPermission, type SessionDefaultPreset } from './session-defaults.ts'
+import { applyNewConversationPreset, applyWorkspaceSessionDefaults, type SessionDefaultAgent, type SessionDefaultPermission, type SessionDefaultPreset } from './session-defaults.ts'
+import { installSessionCreateGuard } from './new-conversation-preset.ts'
 import { DshWscGateway } from './gateway.ts'
 import { unionToolCatalog } from './catalog.ts'
 import { installSourceAttribution } from './source-attribution.ts'
@@ -93,12 +94,21 @@ export function apply(ctx: Context, config: ToolSearchConfig): ToolSearchEngine 
     }
   }
   const engine = new ToolSearchEngine(ctx, config, store, workspacePolicy, sourceOf)
-  const applyDefaultsForAgent = async (agent: unknown): Promise<void> => {
+  const hostDefaultPreset = (): string | undefined => {
+    const presets = services.get('agentPresets') as { defaultId?: unknown } | undefined
+    return typeof presets?.defaultId === 'string' && presets.defaultId !== '' ? presets.defaultId : undefined
+  }
+  const applyDefaultsForAgent = async (
+    agent: unknown,
+    source: 'startup' | 'resume' | 'clear' | 'compact',
+  ): Promise<void> => {
     const pending = getPolicyStore()
     const policy = await pending
     if (policy === undefined || policyStore !== pending) return
     await applyWorkspaceSessionDefaults({
       agent: agent as SessionDefaultAgent,
+      source,
+      hostDefault: hostDefaultPreset(),
       store: policy,
       registry: services.get('workspaceRegistry') as WorkspaceRegistryLike | undefined,
       permission: services.get('permissionPresets') as SessionDefaultPermission | undefined,
@@ -109,42 +119,37 @@ export function apply(ctx: Context, config: ToolSearchConfig): ToolSearchEngine 
   // The listener returns its promise so creation waits: an Agent Preset rebind is
   // asynchronous, and a session that sends its first request immediately would
   // otherwise reach the Host's first-turn lock before the preset settles.
-  ctx.effect(() => ctx.on('agent/created', ({ agent }) => applyDefaultsForAgent(agent)
+  ctx.effect(() => ctx.on('agent/created', ({ agent, source }) => applyDefaultsForAgent(agent, source)
     .catch(error => ctx.logger.warn(`dsh-wsc: workspace session defaults listener failed: ${String(error)}`))
     .then(() => undefined)), 'dsh-wsc.workspace-session-defaults-listener')
-  const hostDefaultPreset = (): string | undefined => {
-    const presets = services.get('agentPresets') as { defaultId?: unknown } | undefined
-    return typeof presets?.defaultId === 'string' && presets.defaultId !== '' ? presets.defaultId : undefined
-  }
-  const correctPresetForSession = async (session: unknown, agent: unknown, value: string): Promise<void> => {
-    const pending = getPolicyStore()
-    const policy = await pending
-    if (policy === undefined || policyStore !== pending) return
-    await reassertWorkspacePreset({
-      session: session as Parameters<typeof reassertWorkspacePreset>[0]['session'],
-      agent,
-      value,
-      store: policy,
-      registry: services.get('workspaceRegistry') as WorkspaceRegistryLike | undefined,
-      hostDefault: hostDefaultPreset(),
-      preset: services.get('agentPresets') as SessionDefaultPreset | undefined,
-      warn: message => ctx.logger.warn(message),
+  ctx.inject(['sessionController'], sessionCtx => {
+    const guard = installSessionCreateGuard(sessionCtx.get('sessionController'), {
+      afterCreate: async (request, result) => {
+        const sessionId = result.sessionId
+        if (typeof sessionId !== 'string' || sessionId === '') return
+        const agents = services.get('agents') as { get?: (id: string) => unknown } | undefined
+        const agent = agents?.get?.(sessionId)
+        if (agent === undefined) return
+        const pending = getPolicyStore()
+        const policy = await pending
+        if (policyStore !== pending) return
+        await applyNewConversationPreset({
+          agent: agent as SessionDefaultAgent,
+          requestAgentPreset: request.agentPreset,
+          store: policy,
+          registry: services.get('workspaceRegistry') as WorkspaceRegistryLike | undefined,
+          preset: services.get('agentPresets') as SessionDefaultPreset | undefined,
+          warn: message => ctx.logger.warn(message),
+        })
+      },
+      onError: error => ctx.logger.warn(`dsh-wsc: new-conversation Agent Preset guard failed: ${String(error)}`),
     })
-  }
-  // The Host rebinds a reused blank Session to its own default preset, which would
-  // silently drop a workspace layer choice; restore that layer instead.
-  ctx.effect(() => ctx.on('session/event', (session, event) => {
-    // `agent-preset/selected` is a log-only event from the preset registry, whose
-    // type augmentation is not part of this plugin's peer surface.
-    const appended = event as { readonly type: string, readonly data?: { readonly agentPreset?: unknown } }
-    if (appended.type !== 'agent-preset/selected') return
-    const value = appended.data?.agentPreset
-    if (typeof value !== 'string' || value === '') return
-    const agent = (services.get('agents') as { get?: (id: string) => unknown } | undefined)?.get?.(session.id)
-    if (agent === undefined) return
-    void correctPresetForSession(session, agent, value)
-      .catch(error => ctx.logger.warn(`dsh-wsc: workspace Agent Preset correction failed: ${String(error)}`))
-  }, { global: true }), 'dsh-wsc.workspace-preset-correction')
+    if (!guard.installed) {
+      ctx.logger.warn(`dsh-wsc: new-conversation Agent Preset guard is unavailable: ${guard.reason}`)
+      return
+    }
+    sessionCtx.effect(() => () => guard.dispose(), 'dsh-wsc.new-conversation-preset-guard')
+  })
   ctx.plugin(DshWscGateway, {
     catalog: () => unionToolCatalog(ctx.tools, liveAgentScopes(), sourceOf), store: getPolicyStore,
     sessionState: (sessionId: string, signal: AbortSignal) => readWscSessionState(services, agent => engine.warmNamesFor(agent), sessionId, signal),

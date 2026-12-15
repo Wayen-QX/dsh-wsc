@@ -76,7 +76,7 @@ export function resolveWorkspaceDefaults(
 /** Minimal Agent face used when a session is created. */
 export interface SessionDefaultAgent {
   readonly session: {
-    readonly header?: { readonly cwd?: string; readonly origin?: string }
+    readonly header?: { readonly cwd?: string; readonly origin?: string; readonly agentPreset?: string }
     requestHeader?(): unknown
   }
   readonly model?: {
@@ -90,26 +90,6 @@ export interface SessionDefaultPermission {
   set(session: unknown, name: string): void
 }
 
-/** Minimal Session face used when correcting a blank session's preset. */
-export interface SessionDefaultBlankSession {
-  readonly header?: { readonly cwd?: string; readonly origin?: string }
-  requestHeader?(): unknown
-}
-
-/** Inputs for correcting a Host-default preset re-application on a blank session. */
-export interface ReassertWorkspacePresetInput {
-  readonly session: SessionDefaultBlankSession
-  readonly agent: unknown
-  /** The preset the Host or client just selected. */
-  readonly value: string
-  readonly store: { readonly workspace: (workspaceId: string) => WorkspaceOverride | undefined } | undefined
-  readonly registry?: WorkspaceRegistryLike | undefined
-  /** The Host's current default preset, which is what the blank-reuse path re-applies. */
-  readonly hostDefault: string | undefined
-  readonly preset?: SessionDefaultPreset | undefined
-  readonly warn: (message: string) => void
-}
-
 /** Minimal Agent Preset registry face used while a session is still blank. */
 export interface SessionDefaultPreset {
   resolve(id?: string): Promise<{ readonly id: string; readonly broken?: unknown }>
@@ -119,9 +99,24 @@ export interface SessionDefaultPreset {
 /** Inputs for applying workspace defaults to one created Agent. */
 export interface ApplyWorkspaceDefaultsInput {
   readonly agent: SessionDefaultAgent
+  /** The Host lifecycle source that emitted `agent/created`. */
+  readonly source: 'startup' | 'resume' | 'clear' | 'compact'
+  /** The Host's current default preset, used to recognize an explicit initial choice. */
+  readonly hostDefault: string | undefined
   readonly store: { readonly workspace: (workspaceId: string) => WorkspaceOverride | undefined } | undefined
   readonly registry?: WorkspaceRegistryLike | undefined
   readonly permission?: SessionDefaultPermission | undefined
+  readonly preset?: SessionDefaultPreset | undefined
+  readonly warn: (message: string) => void
+}
+
+/** Inputs for enforcing an Agent Preset at the new-conversation boundary. */
+export interface ApplyNewConversationPresetInput {
+  readonly agent?: SessionDefaultAgent | undefined
+  /** The preset explicitly named by the new-conversation request, if any. */
+  readonly requestAgentPreset?: unknown
+  readonly store?: { readonly workspace: (workspaceId: string) => WorkspaceOverride | undefined } | undefined
+  readonly registry?: WorkspaceRegistryLike | undefined
   readonly preset?: SessionDefaultPreset | undefined
   readonly warn: (message: string) => void
 }
@@ -174,14 +169,15 @@ function knownPreset(permission: SessionDefaultPermission, name: string): boolea
 /**
  * Apply workspace-scoped defaults to one newly created root Agent.
  *
- * Runs only for a root session that has not recorded a request, so an existing
- * or already-started conversation is never rewritten. Invalid stored values are
- * skipped with a warning; failures never block creation.
+ * Runs only for a `startup` root session that has not recorded a request, so an
+ * existing or already-started conversation is never rewritten. Invalid stored
+ * values are skipped with a warning; failures never block creation.
  * @param input - Agent, configuration store, workspace registry and warning sink.
  */
 export async function applyWorkspaceSessionDefaults(input: ApplyWorkspaceDefaultsInput): Promise<void> {
-  const { agent, store, registry, permission, preset, warn } = input
+  const { agent, source, hostDefault, store, registry, permission, preset, warn } = input
   try {
+    if (source !== 'startup') return
     const header = agent.session.header
     if (header === undefined) return
     if (header.origin === 'subagent') return
@@ -191,9 +187,15 @@ export async function applyWorkspaceSessionDefaults(input: ApplyWorkspaceDefault
     if (store === undefined) return
     const layers = await workspaceLayersForPath(registry, cwd)
     const resolved = resolveWorkspaceDefaults(layers, workspaceId => store.workspace(workspaceId))
+    // A non-default preset already on the Session came from the creation request.
+    // Keep it instead of replacing it with the workspace layer; the new-conversation
+    // boundary also retains an explicitly requested preset after creation.
+    const initialPreset = header.agentPreset
+    const preserveInitialPreset = typeof initialPreset === 'string' && initialPreset !== ''
+      && hostDefault !== undefined && initialPreset !== hostDefault
     // Rebinding a preset re-mounts the Agent composition, which may reinstall the
     // model selection, so the preset must settle before model and permission.
-    if (resolved.agentPreset !== undefined) {
+    if (!preserveInitialPreset && resolved.agentPreset !== undefined) {
       const presetId = await selectablePreset(preset, resolved.agentPreset.value, warn)
       if (presetId !== undefined && preset !== undefined) {
         try {
@@ -227,39 +229,54 @@ export async function applyWorkspaceSessionDefaults(input: ApplyWorkspaceDefault
 }
 
 /**
- * Restore the workspace Agent Preset when the Host re-applies its own default.
+ * Enforce the Agent Preset at a new-conversation create/reuse boundary.
  *
- * The Host rebinds a reused blank Session to the Host default preset, which
- * silently discards the workspace layer choice. Only that case is corrected: a
- * different explicit pick (anything but the Host default) is left alone, and a
- * Session that already started keeps its composition.
- * @param input - Session, live Agent, the selected value, configuration and services.
- * @returns the preset that was re-applied, or undefined when nothing changed.
+ * An explicit request preset wins. Otherwise the current workspace layer's
+ * valid preset is applied to the still-blank root Session. This runs after the
+ * Host has finished its own create/reuse work, so it also covers the case where
+ * the Host does nothing because its current preset already equals its default
+ * and therefore records no `agent-preset/selected` event.
+ * @param input - Live Agent, request preset, configuration store and Host services.
+ * @returns the preset committed by WSC, or undefined when nothing was changed.
  */
-export async function reassertWorkspacePreset(input: ReassertWorkspacePresetInput): Promise<string | undefined> {
-  const { session, agent, value, store, registry, hostDefault, preset, warn } = input
-  if (store === undefined || preset === undefined) return undefined
-  // Only a Host-default re-application is treated as the reuse path; a deliberate
-  // pick of another preset must survive.
-  if (hostDefault === undefined || value !== hostDefault) return undefined
-  const header = session.header
-  if (header === undefined || header.origin === 'subagent') return undefined
-  const cwd = header.cwd
-  if (typeof cwd !== 'string' || cwd === '') return undefined
-  if (typeof session.requestHeader === 'function' && session.requestHeader() !== undefined) return undefined
+export async function applyNewConversationPreset(
+  input: ApplyNewConversationPresetInput,
+): Promise<string | undefined> {
+  const { agent, requestAgentPreset, store, registry, preset, warn } = input
+  if (agent === undefined || preset === undefined) return undefined
   try {
+    const header = agent.session.header
+    if (header === undefined || header.origin === 'subagent') return undefined
+    if (typeof agent.session.requestHeader === 'function' && agent.session.requestHeader() !== undefined) return undefined
+    const explicit = typeof requestAgentPreset === 'string' && requestAgentPreset !== ''
+      ? requestAgentPreset
+      : undefined
+    if (explicit !== undefined) {
+      try {
+        return await preset.select(agent, explicit)
+      } catch (error) {
+        warn(`dsh-wsc: new-conversation Agent Preset "${explicit}" was not applied: ${messageOf(error)}`)
+        return undefined
+      }
+    }
+    if (store === undefined) return undefined
+    const cwd = header.cwd
+    if (typeof cwd !== 'string' || cwd === '') return undefined
     const layers = await workspaceLayersForPath(registry, cwd)
-    const target = resolveWorkspaceDefaults(layers, workspaceId => store.workspace(workspaceId)).agentPreset?.value
-    if (target === undefined || target === value) return undefined
+    const target = await selectablePreset(
+      preset,
+      resolveWorkspaceDefaults(layers, workspaceId => store.workspace(workspaceId)).agentPreset?.value,
+      warn,
+    )
+    if (target === undefined) return undefined
     try {
-      await preset.select(agent, target)
-      return target
+      return await preset.select(agent, target)
     } catch (error) {
-      warn(`dsh-wsc: workspace Agent Preset "${target}" was not re-applied: ${messageOf(error)}`)
+      warn(`dsh-wsc: new-conversation Agent Preset "${target}" was not applied: ${messageOf(error)}`)
       return undefined
     }
   } catch (error) {
-    warn(`dsh-wsc: workspace Agent Preset correction failed: ${messageOf(error)}`)
+    warn(`dsh-wsc: new-conversation Agent Preset check failed: ${messageOf(error)}`)
     return undefined
   }
 }

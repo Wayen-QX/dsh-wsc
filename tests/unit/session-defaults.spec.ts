@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { WorkspaceLayerSource } from '../../src/layers.ts'
-import { applyWorkspaceSessionDefaults, reassertWorkspacePreset, resolveWorkspaceDefaults } from '../../src/session-defaults.ts'
+import { applyNewConversationPreset, applyWorkspaceSessionDefaults, resolveWorkspaceDefaults } from '../../src/session-defaults.ts'
 import type { WorkspaceOverride } from '../../src/workspace-config.ts'
 
 const workspaces: WorkspaceLayerSource[] = [
@@ -21,13 +21,22 @@ const override = (workspaceId: string, defaults: WorkspaceOverride['defaults']):
 
 const storeOf = (record: Record<string, WorkspaceOverride>) => ({ workspace: (id: string) => record[id] })
 
-const agentOf = (options: { cwd?: string, origin?: 'subagent', requestHeader?: unknown } = {}) => {
+const agentOf = (options: {
+  cwd?: string
+  origin?: 'subagent'
+  requestHeader?: unknown
+  initialPreset?: string
+} = {}) => {
   const select = vi.fn()
   return {
     select,
     agent: {
       session: {
-        header: { ...(options.cwd === undefined ? {} : { cwd: options.cwd }), ...(options.origin === undefined ? {} : { origin: options.origin }) },
+        header: {
+          ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+          ...(options.origin === undefined ? {} : { origin: options.origin }),
+          ...(options.initialPreset === undefined ? {} : { agentPreset: options.initialPreset }),
+        },
         requestHeader: () => options.requestHeader,
       },
       model: { select },
@@ -43,7 +52,7 @@ const permissionOf = (names: readonly string[]) => {
 const presetOf = (
   resolve: (id: string) => Promise<{ id: string, broken?: unknown }> = async id => ({ id }),
 ) => {
-  const select = vi.fn(async () => 'standard')
+  const select = vi.fn(async (_agent: unknown, id: string) => id)
   const resolveMock = vi.fn(resolve)
   return { select, resolveMock, preset: { resolve: resolveMock, select } }
 }
@@ -103,7 +112,9 @@ describe('applyWorkspaceSessionDefaults', () => {
     const { agent, select } = agentOf({ cwd: '/work/repo/app/src' })
     const { permission, set } = permissionOf(['workspace-write'])
     const warn = vi.fn()
-    await applyWorkspaceSessionDefaults({ agent, store: layersStore(), registry, permission, warn })
+    await applyWorkspaceSessionDefaults({
+      agent, source: 'startup', hostDefault: 'ptc', store: layersStore(), registry, permission, warn,
+    })
     expect(select).toHaveBeenCalledWith({ provider: 'deepseek-account', model: 'deepseek-flash' })
     expect(set).toHaveBeenCalledWith(agent.session, 'workspace-write')
     expect(warn).not.toHaveBeenCalled()
@@ -111,16 +122,62 @@ describe('applyWorkspaceSessionDefaults', () => {
 
   it('skips subagents and sessions with a recorded request', async () => {
     const subagent = agentOf({ cwd: '/work/repo/app', origin: 'subagent' })
-    await applyWorkspaceSessionDefaults({ agent: subagent.agent, store: layersStore(), registry, permission: permissionOf(['workspace-write']).permission, warn: vi.fn() })
+    await applyWorkspaceSessionDefaults({
+      agent: subagent.agent, source: 'startup', hostDefault: 'ptc', store: layersStore(), registry,
+      permission: permissionOf(['workspace-write']).permission, warn: vi.fn(),
+    })
     expect(subagent.select).not.toHaveBeenCalled()
     const started = agentOf({ cwd: '/work/repo/app', requestHeader: { config: {} } })
-    await applyWorkspaceSessionDefaults({ agent: started.agent, store: layersStore(), registry, permission: permissionOf(['workspace-write']).permission, warn: vi.fn() })
+    await applyWorkspaceSessionDefaults({
+      agent: started.agent, source: 'startup', hostDefault: 'ptc', store: layersStore(), registry,
+      permission: permissionOf(['workspace-write']).permission, warn: vi.fn(),
+    })
     expect(started.select).not.toHaveBeenCalled()
+  })
+
+  it('skips resume, clear, and compact lifecycle sources', async () => {
+    const store = storeOf({
+      child: override('child', {
+        agentPreset: 'cordis',
+        model: { provider: 'deepseek-account', model: 'deepseek-flash' },
+        permissionMode: 'workspace-write',
+      }),
+    })
+    for (const source of ['resume', 'clear', 'compact'] as const) {
+      const { agent, select } = agentOf({ cwd: '/work/repo/app' })
+      const { select: selectPreset, preset } = presetOf()
+      const { permission, set } = permissionOf(['workspace-write'])
+      await applyWorkspaceSessionDefaults({
+        agent, source, hostDefault: 'ptc', store, registry, permission, preset, warn: vi.fn(),
+      })
+      expect(select).not.toHaveBeenCalled()
+      expect(set).not.toHaveBeenCalled()
+      expect(selectPreset).not.toHaveBeenCalled()
+    }
+  })
+
+  it('preserves an initial non-default preset while applying the other defaults', async () => {
+    const { agent, select } = agentOf({ cwd: '/work/repo/app', initialPreset: 'standard' })
+    const { permission, set } = permissionOf(['workspace-write'])
+    const { select: selectPreset, preset } = presetOf()
+    const store = storeOf({
+      child: override('child', {
+        agentPreset: 'cordis',
+        model: { provider: 'deepseek-account', model: 'deepseek-flash' },
+        permissionMode: 'workspace-write',
+      }),
+    })
+    await applyWorkspaceSessionDefaults({
+      agent, source: 'startup', hostDefault: 'ptc', store, registry, permission, preset, warn: vi.fn(),
+    })
+    expect(selectPreset).not.toHaveBeenCalled()
+    expect(select).toHaveBeenCalledWith({ provider: 'deepseek-account', model: 'deepseek-flash' })
+    expect(set).toHaveBeenCalledWith(agent.session, 'workspace-write')
   })
 
   it('rebinds the workspace Agent Preset before the model and permission selections', async () => {
     const order: string[] = []
-    const { agent, select } = agentOf({ cwd: '/work/repo/app' })
+    const { agent, select } = agentOf({ cwd: '/work/repo/app', initialPreset: 'ptc' })
     select.mockImplementation(() => { order.push('model') })
     const { permission, set } = permissionOf(['workspace-write'])
     set.mockImplementation(() => { order.push('permission') })
@@ -133,7 +190,9 @@ describe('applyWorkspaceSessionDefaults', () => {
         permissionMode: 'workspace-write',
       }),
     })
-    await applyWorkspaceSessionDefaults({ agent, store, registry, permission, preset, warn: vi.fn() })
+    await applyWorkspaceSessionDefaults({
+      agent, source: 'startup', hostDefault: 'ptc', store, registry, permission, preset, warn: vi.fn(),
+    })
     expect(order).toEqual(['preset', 'model', 'permission'])
     expect(selectPreset).toHaveBeenCalledWith(agent, 'ptc')
   })
@@ -146,7 +205,9 @@ describe('applyWorkspaceSessionDefaults', () => {
     const warnMissing = vi.fn()
     const { agent } = agentOf({ cwd: '/work/repo/app' })
     const { permission, set } = permissionOf(['workspace-write'])
-    await applyWorkspaceSessionDefaults({ agent, store, registry, permission, preset: missing.preset, warn: warnMissing })
+    await applyWorkspaceSessionDefaults({
+      agent, source: 'startup', hostDefault: 'ptc', store, registry, permission, preset: missing.preset, warn: warnMissing,
+    })
     expect(missing.select).not.toHaveBeenCalled()
     expect(warnMissing).toHaveBeenCalledWith(expect.stringContaining('not available'))
     expect(set).toHaveBeenCalledWith(agent.session, 'workspace-write')
@@ -156,7 +217,8 @@ describe('applyWorkspaceSessionDefaults', () => {
     const brokenAgent = agentOf({ cwd: '/work/repo/app' })
     const brokenPermission = permissionOf(['workspace-write'])
     await applyWorkspaceSessionDefaults({
-      agent: brokenAgent.agent, store, registry, permission: brokenPermission.permission, preset: broken.preset, warn: warnBroken,
+      agent: brokenAgent.agent, source: 'startup', hostDefault: 'ptc', store, registry,
+      permission: brokenPermission.permission, preset: broken.preset, warn: warnBroken,
     })
     expect(broken.select).not.toHaveBeenCalled()
     expect(warnBroken).toHaveBeenCalledWith(expect.stringContaining('broken'))
@@ -171,7 +233,9 @@ describe('applyWorkspaceSessionDefaults', () => {
     const store = storeOf({
       child: override('child', { agentPreset: 'ptc', model: { provider: 'deepseek-account', model: 'deepseek-flash' } }),
     })
-    await expect(applyWorkspaceSessionDefaults({ agent, store, registry, preset, warn })).resolves.toBeUndefined()
+    await expect(applyWorkspaceSessionDefaults({
+      agent, source: 'startup', hostDefault: 'ptc', store, registry, preset, warn,
+    })).resolves.toBeUndefined()
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('was not applied'))
     expect(select).toHaveBeenCalled()
   })
@@ -179,7 +243,9 @@ describe('applyWorkspaceSessionDefaults', () => {
   it('skips the Agent Preset when the Host exposes no preset service', async () => {
     const store = storeOf({ child: override('child', { agentPreset: 'ptc' }) })
     const warn = vi.fn()
-    await applyWorkspaceSessionDefaults({ agent: agentOf({ cwd: '/work/repo/app' }).agent, store, registry, warn })
+    await applyWorkspaceSessionDefaults({
+      agent: agentOf({ cwd: '/work/repo/app' }).agent, source: 'startup', hostDefault: 'ptc', store, registry, warn,
+    })
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('agent preset service unavailable'))
   })
 
@@ -187,59 +253,73 @@ describe('applyWorkspaceSessionDefaults', () => {
     const { agent, select } = agentOf({ cwd: '/work/repo/app' })
     const { permission, set } = permissionOf(['read-only'])
     const warn = vi.fn()
-    await applyWorkspaceSessionDefaults({ agent, store: layersStore(), registry, permission, warn })
+    await applyWorkspaceSessionDefaults({
+      agent, source: 'startup', hostDefault: 'ptc', store: layersStore(), registry, permission, warn,
+    })
     expect(select).toHaveBeenCalled()
     expect(set).not.toHaveBeenCalled()
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('not selectable'))
   })
 })
 
-describe('reassertWorkspacePreset', () => {
-  const presetStore = () => storeOf({ child: override('child', { agentPreset: 'cordis' }) })
+describe('applyNewConversationPreset', () => {
+  const workspaceStore = () => storeOf({ child: override('child', { agentPreset: 'cordis' }) })
 
-  it('restores the workspace preset after the Host re-applied its default', async () => {
+  it('uses the explicit request preset instead of the workspace default', async () => {
     const { agent } = agentOf({ cwd: '/work/repo/app' })
     const { select, preset } = presetOf()
     const warn = vi.fn()
-    const applied = await reassertWorkspacePreset({
-      session: agent.session, agent, value: 'ptc', store: presetStore(), registry, hostDefault: 'ptc', preset, warn,
+    const applied = await applyNewConversationPreset({
+      agent, requestAgentPreset: 'standard', store: workspaceStore(), registry, preset, warn,
     })
-    expect(applied).toBe('cordis')
-    expect(select).toHaveBeenCalledWith(agent, 'cordis')
+    expect(applied).toBe('standard')
+    expect(select).toHaveBeenCalledWith(agent, 'standard')
     expect(warn).not.toHaveBeenCalled()
   })
 
-  it('leaves a deliberate pick of another preset alone', async () => {
-    const { agent } = agentOf({ cwd: '/work/repo/app' })
-    const { select, preset } = presetOf()
-    const applied = await reassertWorkspacePreset({
-      session: agent.session, agent, value: 'standard', store: presetStore(), registry, hostDefault: 'ptc', preset, warn: vi.fn(),
-    })
-    expect(applied).toBeUndefined()
-    expect(select).not.toHaveBeenCalled()
+  it('uses the current workspace default when the request names no preset', async () => {
+    for (const current of ['ptc', 'standard']) {
+      const { agent } = agentOf({ cwd: '/work/repo/app', initialPreset: current })
+      const { select, preset } = presetOf()
+      const applied = await applyNewConversationPreset({
+        agent, store: workspaceStore(), registry, preset, warn: vi.fn(),
+      })
+      expect(applied).toBe('cordis')
+      expect(select).toHaveBeenCalledWith(agent, 'cordis')
+    }
   })
 
-  it('ignores a started session, a subagent, and a directory without a workspace preset', async () => {
-    const started = agentOf({ cwd: '/work/repo/app', requestHeader: { config: {} } })
-    const subagent = agentOf({ cwd: '/work/repo/app', origin: 'subagent' })
-    const outside = agentOf({ cwd: '/work/elsewhere' })
+  it('does nothing when no workspace preset is configured', async () => {
+    const { agent } = agentOf({ cwd: '/work/repo/app' })
     const { select, preset } = presetOf()
-    for (const { agent } of [started, subagent, outside]) {
-      expect(await reassertWorkspacePreset({
-        session: agent.session, agent, value: 'ptc', store: presetStore(), registry, hostDefault: 'ptc', preset, warn: vi.fn(),
+    const warn = vi.fn()
+    expect(await applyNewConversationPreset({
+      agent, store: storeOf({}), registry, preset, warn,
+    })).toBeUndefined()
+    expect(select).not.toHaveBeenCalled()
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('skips started, subagent, and missing agents', async () => {
+    const { select, preset } = presetOf()
+    const started = agentOf({ cwd: '/work/repo/app', requestHeader: { config: {} } }).agent
+    const subagent = agentOf({ cwd: '/work/repo/app', origin: 'subagent' }).agent
+    for (const agent of [started, subagent, undefined]) {
+      expect(await applyNewConversationPreset({
+        agent, requestAgentPreset: 'standard', store: workspaceStore(), registry, preset, warn: vi.fn(),
       })).toBeUndefined()
     }
     expect(select).not.toHaveBeenCalled()
   })
 
-  it('warns instead of throwing when the Host refuses the correction', async () => {
+  it('warns instead of throwing when the preset selection is refused', async () => {
     const { agent } = agentOf({ cwd: '/work/repo/app' })
     const { select, preset } = presetOf()
     select.mockRejectedValueOnce(new Error('This session has already started'))
     const warn = vi.fn()
-    expect(await reassertWorkspacePreset({
-      session: agent.session, agent, value: 'ptc', store: presetStore(), registry, hostDefault: 'ptc', preset, warn,
+    expect(await applyNewConversationPreset({
+      agent, store: workspaceStore(), registry, preset, warn,
     })).toBeUndefined()
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('was not re-applied'))
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('new-conversation Agent Preset'))
   })
 })
