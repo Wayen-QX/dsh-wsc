@@ -26,6 +26,8 @@ import { DshWscGateway } from './gateway.ts'
 import { unionToolCatalog } from './catalog.ts'
 import { installSourceAttribution } from './source-attribution.ts'
 import { readWscSessionState } from './session-state.ts'
+import { resolveAgentsHome, resolveDshHome } from '@deepseek-ai/dsh-home-paths'
+import type { AgentPresetsLike, LiveAgentLike, SkillRegistryLike, SkillSessionContext } from './skill-inventory.ts'
 import type { ToolSearchConfig } from './types.ts'
 
 export const name = 'dsh-wsc'
@@ -187,6 +189,28 @@ export function apply(ctx: Context, config: ToolSearchConfig): ToolSearchEngine 
       return {
         get: (id: string) => registry.get?.(id),
         list: () => registry.list?.() ?? [],
+      }
+    },
+    skills: () => services.get('skills') as SkillRegistryLike | undefined,
+    liveAgents: () => liveAgentScopes() as readonly LiveAgentLike[],
+    agentPresets: () => services.get('agentPresets') as AgentPresetsLike | undefined,
+    homeRoots: () => ({ dshHome: resolveDshHome(), agentsHome: resolveAgentsHome() }),
+    hostDefaultPreset,
+    sessionContext: async (sessionId: string, signal: AbortSignal): Promise<SkillSessionContext | undefined> => {
+      const query = services.get('sessionQuery') as {
+        inspectSession?: <T>(id: unknown, read: (session: {
+          header: { cwd?: string; agentPreset?: string }
+        }) => T, signal?: AbortSignal) => Promise<T>
+      } | undefined
+      if (query?.inspectSession === undefined) return undefined
+      try {
+        return await query.inspectSession(sessionId, session => ({
+          ...(typeof session.header.cwd === 'string' ? { cwd: session.header.cwd } : {}),
+          ...(typeof session.header.agentPreset === 'string' ? { agentPreset: session.header.agentPreset } : {}),
+        }), signal)
+      } catch (error) {
+        if ((error as { code?: unknown })?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') return undefined
+        throw error
       }
     },
   })

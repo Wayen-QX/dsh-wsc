@@ -1,5 +1,5 @@
 import { buildWorkspaceLayers, type ConfigLayer } from './layers.ts'
-import type { ProfileConfig, WorkspaceOverride } from './workspace-config.ts'
+import type { ProfileConfig, SkillTagEntry, WorkspaceOverride } from './workspace-config.ts'
 import { initialProfileConfig, resolveToolPolicies, workspaceConfigDomain, type EffectiveToolPolicy } from './workspace-config.ts'
 
 /** A stale write must never replace a newer Profile or Workspace revision. */
@@ -38,6 +38,12 @@ export interface WorkspaceConfigDomainHandle {
     delete(key: string): Promise<boolean>
     entries(): IterableIterator<[string, WorkspaceOverride]>
   }
+  table(name: 'skill_tags'): {
+    get(key: string): SkillTagEntry | undefined
+    put(key: string, value: SkillTagEntry): Promise<void>
+    delete(key: string): Promise<boolean>
+    entries(): IterableIterator<[string, SkillTagEntry]>
+  }
   close(): Promise<void>
 }
 
@@ -52,9 +58,11 @@ export interface StorageDomainLike {
  */
 export class WorkspaceConfigStore {
   private readonly workspaces
+  private readonly skillTagTable
 
   constructor(private readonly domain: WorkspaceConfigDomainHandle) {
     this.workspaces = domain.table('workspace_overrides')
+    this.skillTagTable = domain.table('skill_tags')
   }
 
   profile(): ProfileConfig {
@@ -92,6 +100,26 @@ export class WorkspaceConfigStore {
     assertExpectedRevision('workspace', expectedRevision, actualRevision, workspaceId)
     if (current === undefined) return false
     return this.workspaces.delete(workspaceId)
+  }
+
+  /** Tags for one exact skill identity; an absent skill reveals no tags to callers. */
+  skillTags(key: string): readonly string[] {
+    return this.skillTagTable.get(key)?.tags ?? []
+  }
+
+  /** Every stored tag entry, including stale keys whose skill is currently absent. */
+  allSkillTags(): ReadonlyMap<string, readonly string[]> {
+    return new Map([...this.skillTagTable.entries()].map(([key, entry]) => [key, entry.tags]))
+  }
+
+  /** Replace one skill's tags with last-write-wins semantics; no policy revision advances. */
+  async saveSkillTags(key: string, tags: readonly string[]): Promise<readonly string[]> {
+    if (tags.length === 0) {
+      await this.skillTagTable.delete(key)
+      return []
+    }
+    await this.skillTagTable.put(key, { schemaVersion: 1, tags: [...tags] })
+    return [...tags]
   }
 
   async close(): Promise<void> {
@@ -199,17 +227,30 @@ export async function openWorkspaceConfigStore(storageDomain: StorageDomainLike)
 export function createMemoryWorkspaceConfigDomain(): WorkspaceConfigDomainHandle {
   let profile = structuredClone(initialProfileConfig)
   const overrides = new Map<string, WorkspaceOverride>()
+  const tags = new Map<string, SkillTagEntry>()
+  const overridesTable = {
+    get: (key: string) => overrides.get(key),
+    put: async (key: string, value: WorkspaceOverride) => { overrides.set(key, structuredClone(value)) },
+    delete: async (key: string) => overrides.delete(key),
+    entries: () => overrides.entries(),
+  }
+  const tagsTable = {
+    get: (key: string) => tags.get(key),
+    put: async (key: string, value: SkillTagEntry) => { tags.set(key, structuredClone(value)) },
+    delete: async (key: string) => tags.delete(key),
+    entries: () => tags.entries(),
+  }
+  function table(name: 'workspace_overrides'): typeof overridesTable
+  function table(name: 'skill_tags'): typeof tagsTable
+  function table(name: 'workspace_overrides' | 'skill_tags') {
+    return name === 'workspace_overrides' ? overridesTable : tagsTable
+  }
   return {
     global: {
       get: () => profile,
       set: async value => { profile = structuredClone(value) },
     },
-    table: () => ({
-      get: key => overrides.get(key),
-      put: async (key, value) => { overrides.set(key, structuredClone(value)) },
-      delete: async key => overrides.delete(key),
-      entries: () => overrides.entries(),
-    }),
+    table,
     close: async () => undefined,
   }
 }

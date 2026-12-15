@@ -1,10 +1,17 @@
 import { basename } from 'node:path'
 import { Service, type Context } from '@deepseek-ai/cordis'
+import { resolveAgentsHome, resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { z } from 'zod'
 import { buildWorkspaceLayers, resolveLayered, type ConfigLayer } from './layers.ts'
 import type { ProfileToolCatalogRow } from './catalog.ts'
 import { ConfigRevisionConflict, type WorkspaceConfigStore } from './config-store.ts'
 import { SessionStateUnavailable } from './session-state.ts'
+import type {
+  AgentPresetsLike, LiveAgentLike, SkillHomeRoots, SkillRegistryLike, SkillSessionContext,
+} from './skill-inventory.ts'
+import { SkillError } from './skill-errors.ts'
+import { MAX_SKILL_REQUEST_BYTES, MAX_SKILL_RESPONSE_BYTES } from './skill-limits.ts'
+import { SkillManagementService } from './skill-service.ts'
 import { UNKNOWN_CATALOG_SOURCE, type CatalogSource, type CatalogSourceKind } from './types.ts'
 import { resolveToolPolicy, type ProfileConfig, type ToolExposure, type WorkspaceOverride } from './workspace-config.ts'
 
@@ -33,6 +40,18 @@ export interface DshWscGatewayConfig {
   readonly workspaces?: () => WorkspaceDirectoryLike | undefined
   /** Host Profile-level new-session defaults, used as the Profile layer. */
   readonly hostDefaults?: () => HostSessionDefaults | undefined
+  /** Host skill registry; defaults to `ctx.skills`. */
+  readonly skills?: () => SkillRegistryLike | undefined
+  /** Live Agents whose scopes join the inventory; defaults to `ctx.agents.list()`. */
+  readonly liveAgents?: () => readonly LiveAgentLike[]
+  /** Host Agent Preset registry for standing-scope fallback. */
+  readonly agentPresets?: () => AgentPresetsLike | undefined
+  /** Resolved user-level skill roots; defaults to `$DSH_HOME` / `$DSH_AGENTS_HOME`. */
+  readonly homeRoots?: () => SkillHomeRoots
+  /** Resolve one Session's durable cwd for explicit workspace attribution. */
+  readonly sessionContext?: (sessionId: string, signal: AbortSignal) => Promise<SkillSessionContext | undefined>
+  /** Host default Agent Preset id, used when no workspace layer selects one. */
+  readonly hostDefaultPreset?: () => string | undefined
 }
 
 /** Host Profile-level defaults surfaced as the Profile layer. */
@@ -59,6 +78,8 @@ interface ConnectionFetchRegistry {
 const toolName = z.string().min(1).refine(name => !['__proto__', 'prototype', 'constructor'].includes(name))
 const revision = z.int().nonnegative()
 const workspaceId = z.string().min(1).max(256)
+const skillKeySchema = z.string().min(1).max(1024)
+const relativePathSchema = z.string().min(1).max(2048)
 /** `follow` removes this scope's override and falls back to the next layer. */
 const writeExposureSchema = z.enum(['on-demand', 'resident', 'follow'])
 const scopeFields = { workspaceId: workspaceId.optional(), workspaceRevision: revision.optional() }
@@ -80,14 +101,36 @@ const rpcRequest = z.discriminatedUnion('method', [
       z.strictObject({ op: z.literal('unset'), key: z.enum(['model', 'reasoningEffort', 'permissionMode', 'agentPreset']) }),
     ])).min(1),
   }),
+  z.strictObject({
+    method: z.literal('skillCatalog'),
+    workspaceId: workspaceId.optional(),
+    sessionId: z.string().min(1).max(256).optional(),
+  }),
+  z.strictObject({ method: z.literal('skillFiles'), skillKey: skillKeySchema }),
+  z.strictObject({ method: z.literal('skillRead'), skillKey: skillKeySchema, path: relativePathSchema }),
+  z.strictObject({ method: z.literal('skillWrite'), skillKey: skillKeySchema, path: relativePathSchema, content: z.string() }),
+  z.strictObject({ method: z.literal('skillImport'), skillKey: skillKeySchema, workspaceId: workspaceId }),
+  z.strictObject({
+    method: z.literal('skillImportZip'),
+    zipBase64: z.string(),
+    target: z.enum(['user', 'workspace']),
+    workspaceId: workspaceId.optional(),
+  }),
+  z.strictObject({ method: z.literal('skillExport'), skillKey: skillKeySchema }),
+  z.strictObject({ method: z.literal('skillDelete'), skillKey: skillKeySchema }),
+  z.strictObject({ method: z.literal('skillToggle'), skillKey: skillKeySchema, enable: z.boolean() }),
+  z.strictObject({ method: z.literal('skillSetTags'), skillKey: skillKeySchema, tags: z.array(z.string()).max(1000) }),
 ])
+
+type SkillReadAction = Extract<z.infer<typeof rpcRequest>, { method: 'skillCatalog' | 'skillFiles' | 'skillRead' | 'skillExport' }>
+type SkillMutationAction = Extract<z.infer<typeof rpcRequest>, { method: 'skillWrite' | 'skillImport' | 'skillImportZip' | 'skillDelete' | 'skillToggle' | 'skillSetTags' }>
 
 function json(body: unknown, status = 200): Response {
   return Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
 }
 
-function failure(status: number, code: string): Response {
-  return json({ ok: false, code }, status)
+function failure(status: number, code: string, message?: string): Response {
+  return json(message === undefined ? { ok: false, code } : { ok: false, code, message }, status)
 }
 
 /** Client-facing layer label for one effective value. */
@@ -204,9 +247,27 @@ export interface WscSnapshot {
 
 export class DshWscGateway extends Service {
   private writes = Promise.resolve()
+  private readonly skillManager: SkillManagementService
 
   constructor(ctx: Context, private readonly config: DshWscGatewayConfig) {
     super(ctx, 'dshWsc')
+    const skillDeps = {
+      skills: config.skills ?? (() => ctx.get('skills') as SkillRegistryLike | undefined),
+      agents: config.liveAgents ?? (() => {
+        const agents = ctx.get('agents') as { list?: () => readonly LiveAgentLike[] } | undefined
+        try {
+          return agents?.list?.() ?? []
+        } catch {
+          return []
+        }
+      }),
+      ...(config.workspaces === undefined ? {} : { workspaces: config.workspaces }),
+      ...(config.agentPresets === undefined ? {} : { presets: config.agentPresets }),
+      homeRoots: config.homeRoots ?? (() => ({ dshHome: resolveDshHome(), agentsHome: resolveAgentsHome() })),
+      ...(config.sessionContext === undefined ? {} : { sessionContext: config.sessionContext }),
+      ...(config.hostDefaultPreset === undefined ? {} : { hostDefaultPreset: config.hostDefaultPreset }),
+    }
+    this.skillManager = new SkillManagementService(skillDeps)
   }
 
   protected [Service.init](): void {
@@ -226,13 +287,40 @@ export class DshWscGateway extends Service {
     if (request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
       return failure(415, 'invalid-content-type')
     }
-    const parsed = rpcRequest.safeParse(await request.json().catch(() => undefined))
+    const declaredLength = Number(request.headers.get('content-length'))
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_SKILL_REQUEST_BYTES) {
+      return failure(413, 'request-too-large')
+    }
+    const raw = await request.text().catch(() => undefined)
+    if (raw === undefined) return failure(400, 'invalid-request')
+    if (Buffer.byteLength(raw, 'utf8') > MAX_SKILL_REQUEST_BYTES) return failure(413, 'request-too-large')
+    let body: unknown
+    try {
+      body = JSON.parse(raw)
+    } catch {
+      return failure(400, 'invalid-request')
+    }
+    const parsed = rpcRequest.safeParse(body)
     if (!parsed.success) return failure(400, 'invalid-request')
     const action = parsed.data
     try {
       const store = await this.config.store()
       request.signal.throwIfAborted()
       if (!store) return failure(503, 'storage-unavailable')
+      if (action.method === 'skillCatalog' || action.method === 'skillFiles'
+        || action.method === 'skillRead' || action.method === 'skillExport') {
+        return await this.handleSkillRead(store, action, request.signal)
+      }
+      if (action.method === 'skillWrite' || action.method === 'skillImport'
+        || action.method === 'skillImportZip' || action.method === 'skillDelete'
+        || action.method === 'skillToggle' || action.method === 'skillSetTags') {
+        const pending = this.writes.then(async () => {
+          request.signal.throwIfAborted()
+          return await this.handleSkillMutation(store, action, request.signal)
+        })
+        this.writes = pending.then(() => undefined, () => undefined)
+        return await pending
+      }
       if (action.method === 'snapshot') {
         const directory = action.workspaceId === undefined ? undefined : this.workspaceDirectory()
         const entry = action.workspaceId === undefined ? undefined : directory?.get(action.workspaceId)
@@ -253,12 +341,60 @@ export class DshWscGateway extends Service {
       this.writes = pending.then(() => undefined, () => undefined)
       return await pending
     } catch (error) {
+      if (error instanceof SkillError) return failure(error.status, error.code, error.message)
       if (error instanceof ConfigRevisionConflict) return failure(409, 'revision-conflict')
       if (error instanceof SessionStateUnavailable) return failure(503, 'session-state-unavailable')
       if (request.signal.aborted) return failure(499, 'cancelled')
       this.ctx.logger.warn('dsh-wsc: workspace configuration RPC failed')
       return failure(500, 'rpc-failed')
     }
+  }
+
+  /** Bound one skill RPC response before it becomes a buffered JSON body. */
+  private skillResponse(value: unknown): Response {
+    const body = { ok: true, value }
+    if (Buffer.byteLength(JSON.stringify(body), 'utf8') > MAX_SKILL_RESPONSE_BYTES) {
+      return failure(413, 'skill-too-large', 'response exceeds the size limit')
+    }
+    return json(body)
+  }
+
+  /** Read-only skill RPCs: catalog, tree, file text, and zip export. */
+  private async handleSkillRead(store: WorkspaceConfigStore, action: SkillReadAction, signal: AbortSignal): Promise<Response> {
+    if (action.method === 'skillCatalog') {
+      if (action.workspaceId !== undefined && action.sessionId !== undefined) return failure(400, 'invalid-request')
+      const value = await this.skillManager.catalog(store, {
+        ...(action.workspaceId === undefined ? {} : { workspaceId: action.workspaceId }),
+        ...(action.sessionId === undefined ? {} : { sessionId: action.sessionId }),
+        signal,
+      })
+      return this.skillResponse(value)
+    }
+    if (action.method === 'skillFiles') return this.skillResponse(await this.skillManager.files(store, action.skillKey, signal))
+    if (action.method === 'skillRead') return this.skillResponse(await this.skillManager.read(store, action.skillKey, action.path, signal))
+    return this.skillResponse(await this.skillManager.exportSkill(store, action.skillKey, signal))
+  }
+
+  /** Mutating skill RPCs run through the same serialized queue as policy writes. */
+  private async handleSkillMutation(store: WorkspaceConfigStore, action: SkillMutationAction, signal: AbortSignal): Promise<Response> {
+    if (action.method === 'skillWrite') {
+      return this.skillResponse(await this.skillManager.write(store, action.skillKey, action.path, action.content, signal))
+    }
+    if (action.method === 'skillImport') {
+      return this.skillResponse(await this.skillManager.importIntoWorkspace(store, action.skillKey, action.workspaceId, signal))
+    }
+    if (action.method === 'skillImportZip') {
+      if (action.target === 'workspace' && action.workspaceId === undefined) {
+        return failure(400, 'invalid-request')
+      }
+      const target = action.target === 'user'
+        ? { tier: 'user' as const }
+        : { tier: 'workspace' as const, workspaceId: action.workspaceId as string }
+      return this.skillResponse(await this.skillManager.importZip(action.zipBase64, target, signal))
+    }
+    if (action.method === 'skillDelete') return this.skillResponse(await this.skillManager.delete(store, action.skillKey, signal))
+    if (action.method === 'skillToggle') return this.skillResponse(await this.skillManager.toggle(store, action.skillKey, action.enable, signal))
+    return this.skillResponse(await this.skillManager.setTags(store, action.skillKey, action.tags, signal))
   }
 
   /** The Host workspace registry, when this composition exposes it. */

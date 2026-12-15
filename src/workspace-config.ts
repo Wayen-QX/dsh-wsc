@@ -54,6 +54,13 @@ export const workspaceOverrideSchema = z.object({
 }).strict()
 export type WorkspaceOverride = z.infer<typeof workspaceOverrideSchema>
 
+/** WSC-owned custom tags for one skill identity; never written into skill files. */
+export const skillTagEntrySchema = z.object({
+  schemaVersion: z.literal(1),
+  tags: z.array(z.string().min(1).max(32)).max(20),
+}).strict()
+export type SkillTagEntry = z.infer<typeof skillTagEntrySchema>
+
 /** Empty initial Profile state: all tools are on-demand by policy default. */
 export const initialProfileConfig: ProfileConfig = {
   schemaVersion: 1,
@@ -74,6 +81,7 @@ export const workspaceConfigDomain = defineDomain({
   },
   tables: {
     workspace_overrides: domainTable<string, WorkspaceOverride>(workspaceOverrideSchema),
+    skill_tags: domainTable<string, SkillTagEntry>(skillTagEntrySchema),
   },
 })
 
