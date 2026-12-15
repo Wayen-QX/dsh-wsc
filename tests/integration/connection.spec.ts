@@ -41,6 +41,7 @@ it.skipIf(!install)('keeps the installed bundle RPC in coexistence without regis
     ctx.provide('tools', {
       get: (name: string) => name === 'tool_search' ? {} : undefined,
       definitions: () => [{ name: tool, description: 'Fixture tool' }],
+      schemas: () => [],
     } as never)
     ctx.provide('skills', { list: async () => [] } as never)
     ctx.provide('sessionQuery', {

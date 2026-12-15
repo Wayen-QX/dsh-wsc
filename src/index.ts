@@ -40,6 +40,10 @@ export const Config = ToolSearchConfigSchema
  * @returns the engine instance (usable by the runtime and tests).
  */
 export function apply(ctx: Context, config: ToolSearchConfig): ToolSearchEngine {
+  const tools = ctx.tools as unknown as { schemas?: unknown, definitions?: unknown }
+  if (typeof tools.schemas !== 'function' || typeof tools.definitions !== 'function') {
+    throw new Error('dsh-wsc: this release requires the DSH 0.2.2-rc.5 tool catalog API (schemas and definitions); install the dsh-wsc release that matches this DSH version')
+  }
   const existingSearchBridge = BRIDGE_NAMES.some(name => ctx.tools.get(name) !== undefined)
   if (config.strictPtcOnDemand === true && existingSearchBridge) {
     throw new Error('dsh-wsc: strictPtcOnDemand requires WSC to be the only tool search bridge in this composition')
