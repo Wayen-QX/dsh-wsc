@@ -1,56 +1,218 @@
+<div align="center">
+
 # dsh-wsc
 
-DSH 工作区控制（DSH Workspace Control）：按需工具暴露、工作区默认设置与只读 Skill 列表。
+**DSH 的工作区控制插件**
 
-## 这是什么
+[**English**](./README.en.md) · [**中文**](./README.md)
 
-`dsh-wsc` 是 DeepSeek Harness（DSH）的可选插件，提供：
+[![DSH 0.2.2-rc.5](https://img.shields.io/badge/DSH-0.2.2--rc.5-2f6feb)](https://github.com/deepseek-ai/deepseek-harness)
+[![Node.js >= 24.9](https://img.shields.io/badge/Node.js-%3E%3D24.9-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org)
+[![TypeScript 5.9](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-* **PTC 预设下的按需工具暴露**：首轮请求只声明 `tool_search` / `tool_describe` 与工具清单，命中的业务工具在后续步骤才展开。
-* 设置中的独立「工作区控制」页（常规 / 工具 / Skills / 诊断），会话输入区状态行可展开简短的常驻工具列表。
-* 工具按来源分组展示，并支持整块「按需 / 常驻」切换，保存时校验来源成员与 revision。
-* 工具策略按「目录前缀」多级继承：工作区入口默认编辑该工作区自己的覆盖，未设置的项依次跟随父工作区 → Profile → 默认，并在每行显示生效层。
-* 只读展示宿主返回的 Skill 列表及可观察调用状态，不控制 Skill 加载或分发。
+一个面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）的独立 bundle 插件。它在 PTC 会话中按需暴露工具，让每个工作区拥有自己的工具策略与新建会话默认值，并在 Web 面板中管理跨来源 Skills。
+
+</div>
+
+---
+
+## 为什么选择 dsh-wsc
+
+工具越多，首轮请求携带的工具声明越长；项目越多，越难让每个项目使用自己的规则；Skills 又散落在用户根、工作区、预设和插件里。dsh-wsc 用一个插件和同一个 Web 面板处理这些事。
+
+| 想做什么 | 可以怎样做 |
+| --- | --- |
+| 在 PTC 会话中缩小首轮工具声明 | 首轮只声明 `tool_search`、`tool_describe` 和工具清单；命中的业务工具在后续安全步骤展开。 |
+| 让每个项目使用自己的工具策略 | 工具按来源分块，支持整块切换「按需 / 常驻」；策略按规范目录前缀继承，并显示生效层。 |
+| 为新会话准备统一默认值 | 在 Profile 或工作区层设置模型、推理强度、Agent Preset 与权限模式。 |
+| 集中管理 Skills | 浏览用户、全部已登记工作区、系统内置、预设和插件技能；查看或编辑文件、导入导出、打标签、禁用或复制。 |
+| 确认工具来源、常驻策略与诊断 | 工具页显示来源、生效层与常驻状态，输入区状态行可展开 Profile 常驻工具列表，诊断页报告工具冲突。 |
+
+## 安装并试用
+
+需要 Node.js 24.9.0 或更高版本，以及 DSH `0.2.2-rc.5`。当前包标记为 `private`，没有发布到 npm；请使用发布包或从源码构建。把 `<profile>` 换成实际 profile 名称。
+
+拿到本版本的发布包 `dsh-wsc-0.1.0.tgz` 后，在文件所在目录运行：
+
+```sh
+dsh plugin --profile <profile> add ./dsh-wsc-0.1.0.tgz
+```
+
+也可以从源码构建并打包：
+
+```sh
+npm ci
+npm run build
+npm pack
+dsh plugin --profile <profile> add ./dsh-wsc-0.1.0.tgz
+```
+
+重启 DSH 的 Web 服务并刷新页面。
+
+1. 新建 Web 会话时选择 **PTC** Agent 预设。
+2. 打开「设置 → 工作区控制」，或在侧边栏工作区上右键选择「工作区控制…」。
+3. 在「常规 / 工具 / Skills / 诊断」中查看默认值、工具策略与技能。
+4. 会话输入区的状态行可点开，查看当前 Profile 的常驻工具精简列表；弹层中的齿轮和「常驻工具」标题可直接打开当前工作区的工作区控制面板。
+
+不需要另装 `dsh-tool-search`。检测到已有搜索桥时，WSC 保留原路径，只提供界面与策略存储。
 
 ## 按需暴露只适用于 PTC 预设
 
 在线实测（DSH 0.2.2-rc.5，`deepseek-flash`）：
 
-| 会话 | 首轮工具声明 | 首轮上下文 |
+| 会话 | 首轮业务工具声明 | 首轮上下文 |
 | --- | --- | --- |
 | PTC，按需展示 | 仅 `tool_search` / `tool_describe` + 清单 | 7,654 tokens |
 | PTC，完整声明 | 全部业务工具 | 29,638 tokens |
 | 标准（Native），任意 WSC 配置 | 全部业务工具 | 21,982 tokens（四种配置完全一致） |
 
-原因在宿主接缝：`system-prompt` 交给 `system-prompt/assemble` 水位的是不含 `tools` 的装配对象，宿主在水位之后用 provider 的工具表回填，因此插件对 Native 工具声明的改写会被丢弃；WSC 也无法替其它插件把工具标记为 `deferLoading`。**当前版本的标准（Native）会话无法减少工具暴露**，需要节省声明 token 时必须使用 PTC 预设。
+数值随模型、预设和已安装工具变化，以上是一次实测结果。PTC 自身的 `run_code` 传输工具仍在宿主工具表中，不计作业务工具。
 
-## 快速开始
+原因在宿主接缝：`system-prompt/assemble` 拿到的装配对象不含 `tools`，宿主在这个钩子之后才回填 provider 的工具表，因此 WSC 对 Native 工具声明的改写会被丢弃。**当前版本的标准（Native）会话无法减少工具暴露**；需要控制声明 token 时请选择 PTC 预设。
 
-1. 安装本插件（或把它加入 profile 的 bundle 列表）。
-2. 新建 Web 会话时选择 **PTC** Agent 预设，保持默认配置即可。
-3. 不需要额外安装 `dsh-tool-search`；检测到已有搜索桥时，WSC 保留原路径，只提供界面与策略存储。
-4. 新建会话后，在「设置 → 工作区控制」查看宿主默认值、工具策略、Skills 与诊断；也可以在侧边栏工作区上右键选择「工作区控制…」直接打开同一面板（工作区对话框默认编辑该工作区的覆盖，未设置的项跟随父工作区与 Profile）。点击状态行可查看常驻工具列表。
+PTC SDK 冷启动只声明 `tool_search`、`tool_describe` 和受预算约束的清单。`tool_search` 或 `tool_describe` 命中的工具会进入当前 Session 的 warm 集（受 `maxWarmTools` 限制），并在下一安全步骤展开真实工具。业务工具调用仍经过宿主的审批、守卫和会话事件；按需显示不是权限控制。
 
-冷启动时 PTC SDK 只声明 `tool_search` 和 `tool_describe`；搜索或描述命中的工具进入当前 Session 的有界 warm 集，并在下一安全步骤展开。目录未超过 `minCatalogSize` 时保持完整当前准入声明。按需显示不是权限控制，工具调用仍走宿主原有审批和守卫。
+## 工作区控制
+
+「设置 → 工作区控制」与侧边栏工作区的右键「工作区控制…」共用同一个面板。工作区入口默认编辑该工作区自己的覆盖，每行显示生效层；选择「跟随上级」会删除本层覆盖，回落到父工作区、Profile 或缺省值。
+
+键盘操作：标签页支持左右方向键与 Home/End 切换；打开技能文件查看器后，Esc 只关闭最上层查看器；常驻工具弹层打开后会聚焦其中的工作区控制入口，Esc 关闭并回到状态行。
+
+工具页和 Skills 页的搜索与筛选工具栏在滚动时保持可见。
+
+**工具**
+
+- 工具按来源（内置 / MCP / 插件 / 未识别）分块，可按来源筛选、按名称或描述搜索。
+- 支持整块切换「按需 / 常驻」；保存时核对来源成员与 revision，避免覆盖并发修改。
+- 工具策略按规范目录前缀多级继承：子工作区 > 父工作区 > Profile > 默认。祖先必须是已登记工作区，按完整路径分段判定（`/repo` 不会匹配 `/repository`）。
+- 常驻工具会直接进入模型声明，按需工具通过搜索或描述预热。策略只影响声明与预热，不授予权限；实际调用仍经过宿主的审批和守卫。
+
+**常规**
+
+在宿主默认或工作区覆盖中设置模型、推理强度、Agent Preset 与权限模式。工作区覆盖沿用工具策略的目录继承链。
+
+| 字段 | 生效时机 |
+| --- | --- |
+| Agent Preset | 当前会话可手动修改且不改变默认；新对话（含复用空白会话）按工作区默认初始化 |
+| 权限模式 | 仅之后新建的会话 |
+| 模型、推理强度 | 尚未产生模型请求的会话在下次请求时生效；已产生请求的会话保持不变 |
+| 工作区默认值 | 新建根会话时应用；新对话（含复用空白会话）重新应用 Agent Preset；已开始和子会话不变 |
+
+工作区覆盖的模型、推理强度与权限模式只在新建根会话时应用；Profile 层的模型与推理强度可作用于尚未产生模型请求的现有会话。
+
+工作区预设是新建对话的默认值。在会话中手动切换 Agent Preset 只影响当前会话，不会修改工作区默认配置；之后开始新对话时（包括宿主复用空白会话），WSC 会重新按当前工作区预设初始化。若新对话请求显式指定了预设，则以该请求为准。
+
+**诊断**
+
+诊断页显示当前工具冲突或「配置正常」；来源信息不完整时，工具页会提示先确认工具归属，再设置常驻策略。
+
+## 技能管理
+
+Skills 标签提供设置分区与工作区对话框共用的管理页：
+
+- **当前工作区置顶**：从设置进入时，Host 按当前 Session 的 `cwd` 取最深已登记工作区；从工作区菜单进入时使用目标工作区。没有工作区时提示选择，下方用分割线分隔全量目录。置顶区默认展开且可折叠；当前工作区上下文存在已禁用项时，在置顶区下方、分割线上方另有一个同级的可折叠「已禁用」区块，范围包含当前工作区自有和用户根全局的已禁用技能，不含其他工作区。
+- **五层来源**：系统内置、用户、工作区、预设、插件。系统内置单独归类，不与用户新增混排；工作区、预设和插件 provider 分别分组。已禁用技能仍保留在所属层级分组中，同时当前工作区上下文的已禁用技能会额外出现在同级的「已禁用」区块中。
+- **清单**：用户技能根（`$DSH_HOME/skills`、`$DSH_AGENTS_HOME/skills`）、全部已登记工作区的 `.dsh/skills` 与 `.agents/skills`（含 `.skill_disable/` 中的已禁用项），再与宿主注册表的全局层、live Agent 作用域和当前工作区生效作用域去重合并。单个来源失败会提示清单不完整，其余来源继续显示。
+- **只读与可写**：系统内置、预设、插件层以及非 filesystem 来源只读；用户或工作区的 filesystem 技能可写。服务端会再次校验层级、路径与写入内容。
+- **文件**：文件树、文本查看与编辑；保存 `SKILL.md` 或单文件技能前校验 name 与 description。文件树限 2000 个节点、深度 6；文本读写限 1 MiB；二进制文件只显示元数据。服务端拒绝 `..`、绝对路径和越界符号链接。
+- **标签**：保存在 WSC 自己的存储中，不写入技能文件，只读技能也能打标签；每个技能最多 20 个标签，每个标签最多 32 个字符，可按标签筛选。技能改名或移动后会产生新身份，旧标签保留但不迁移。
+- **zip 导入导出**：任意可读技能可导出；导入目标限于用户根或当前工作区。目录技能导入导出都使用 `<name>/` 顶层目录，子目录文件随包保留；单文件技能为顶层 `.md` 文件。同名技能跳过不覆盖，路径穿越整包拒绝，条目与体积受限（上传 zip 约 8 MiB、最多 2000 个条目、解压后 20 MiB）。导入前校验技能文档。
+- **删除与禁用**：只允许用户或工作区的 filesystem 技能。禁用把技能移到技能根下的 `.skill_disable/`，启用时移回；同名目标已存在时拒绝。删除需二次确认，服务端仍校验层级与路径。
+- **导入到当前工作区**：只对来源为 user 或 workspace、且尚未在当前工作区生效的技能提供；复制完整目录或单文件到当前工作区 `.dsh/skills`，同名跳过。系统、预设、插件技能不复制。
+
+**边界：** 宿主没有运行时按工作区隐藏或过滤 Skills 的能力，本页也不提供该策略。文件级变更改变宿主实际发现的目录；目录 watcher 可能延迟重建，页面提供刷新。导入或禁用的技能由该工作区之后新建的会话看到，不承诺当前会话立即改变。
+
+## Agent 可以做什么
+
+插件提供两个按需搜索桥工具、两个配置工具，以及 `dsh-wsc-setup` 技能。
+
+| 用途 | 工具 |
+| --- | --- |
+| 搜索和描述业务工具 | `tool_search`、`tool_describe` |
+| 读取完整工具目录、写入工具分组 / 重排 / preload 配置 | `tool_slimmer_catalog`、`tool_slimmer_update_config` |
+
+`dsh-wsc-setup` 会先读取完整工具目录，提出分组方案，确认写入用户级还是项目级配置后再调用配置工具。工具分组用于工具清单与检索结果分组，不等同于 Web 工具页的按需 / 常驻策略。技能文件管理只在 Web 面板中提供，没有模型侧管理工具。
 
 ## 配置
 
+### 插件行配置
+
+`cordis.patch.yml` 中的插件行配置用于静态调优，本 bundle 的生效默认值如下：
+
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
-| `enabled` | `auto` | `auto` 仅作用于严格 PTC 步骤；`on` 强制按需；`off` 关闭改写 |
-| `strictPtcOnDemand` | `false` | `auto` 跟随严格 PTC executor |
-| `minCatalogSize` | 12 | 低于该目录规模时保持完整声明 |
-| `thresholdPct` | 5 | 清单预算占上下文窗口比例 |
-| `listingMaxTokens` | 4000 | 清单预算上限 |
-| `contextWindow` | 128000 | 用于计算清单预算 |
-| `searchDefaultLimit` / `maxSearchLimit` | 5 / 20 | 搜索返回条数边界 |
-| `configScope` | `auto` | 读懂策略的用户级/项目级作用域 |
-| `matcherTimeoutMs` | 15000 | 重排序 matcher 超时 |
-| `maxWarmTools` | 8 | 每个 Session 的 warm 集上限 |
-| `sourceAttribution` | `auto` | 在工具注册期观测来源；`off` 保持全部未知 |
+| `enabled` | `on` | `auto` / `on` / `off`；`off` 关闭 WSC 的声明改写 |
+| `strictPtcOnDemand` | `auto` | 是否在严格 PTC 步骤启用；`auto` 跟随严格 PTC executor |
+| `minCatalogSize` | `0` | 目录小于该规模时保持完整声明；本 bundle 关闭了该阈值 |
+| `thresholdPct` | `5` | 清单预算占上下文窗口的比例 |
+| `listingMaxTokens` | `4000` | 清单预算上限 |
+| `contextWindow` | `128000` | 用于计算预算的上下文窗口 |
+| `searchDefaultLimit` / `maxSearchLimit` | `5` / `20` | 搜索返回条数边界 |
+| `configScope` | `user` | 读取 `user` / `project` / `auto` 运行时配置 |
+| `core` | `[]` | 非严格路径中额外常驻的工具名；严格 PTC 会忽略 |
+| `matcherTimeoutMs` | `15000` | 重排 matcher 超时 |
+| `maxWarmTools` | `8` | 每个 Session 的 warm 集上限 |
+| `sourceAttribution` | `auto` | 在工具注册期观测来源；`off` 将所有来源视为未知 |
 
-可选的重排序 matcher 会把搜索查询与候选工具的名称、描述、分组发送到配置的 `endpoint`；不配置时使用本地关键词匹配。**严格 PTC 继续跳过 preload**，即使配置了 matcher 也不发预热请求。非严格 PTC 路径在开启 preload 时使用最近可用的用户文本块做语义预热，因此**任务内容可能被发送给该服务**。项目级配置包含明文 matcher key 时保存会被拒绝，原文件保持不变；用户级与历史项目级配置保持读取兼容，但**这不是加密凭据库**。工具策略与常规页的模型/推理强度/权限模式支持按 canonical 目录前缀的多级工作区继承：子工作区 > 父工作区 > Profile > 默认。工作区入口的对话框默认写入该工作区自己的覆盖；选择「跟随上级」会删除本层覆盖并回落到父工作区或 Profile。祖先关系只认宿主已登记的工作区，按完整路径分段判定（`/repo` 不会匹配 `/repository`）。工作区默认值只在新根会话创建时应用；已存在会话、已开始会话与子会话不受影响，无效值会被忽略并记录警告。Agent Preset 同样支持工作区层：新建根会话在首轮开始前按工作区预设重绑定组合，并由宿主记录预设选择；未知或损坏的预设会被跳过并记录警告，未配置时回落到 Profile 默认预设。宿主复用空白会话时会按 Profile 默认预设重新绑定，WSC 会在会话仍空白时把这种情况改回工作区预设（你显式选择的非默认预设不受影响）。
+### 运行时配置
 
-## 当前不承诺的能力
+工具分组、重排 matcher、可选 preload 和额外常驻工具保存在：
 
-新会话默认值编辑直接写入宿主的 settings 命名空间：Agent Preset 与权限模式只对之后新建的会话生效，模型与推理强度对尚未产生模型请求的会话在下次请求时生效，已产生请求的会话保持原设置；真实 Profile 热重载效果仍需在线验收。Skill 列表不保证所选项目/预设的完整发现；工具按需/常驻不等于插件停用、权限授予或 MCP 服务器启停。真实冲突采集、Native 按需裁剪及登录态新版 UI 验收不因本轮修补而完成；Agent Preset 也支持工作区层，但只在会话首轮开始前应用（宿主用公开的选择入口重绑定并记录；已开始首轮的会话不会被改写）；工作区级默认值只在新建根会话时应用，Web 复用的空白会话不会刷新。
+- 用户级：`~/.dsh/dsh-wsc.json`
+- 项目级：`<workspace>/.dsh/dsh-wsc.json`
+
+用户级路径随 `DSH_HOME` 变化，默认是 `~/.dsh`。文件由 `dsh-wsc-setup` 或 `tool_slimmer_update_config` 写入，也可以手动编辑。`configScope` 决定读取哪一层：`user` 只读用户级；`auto` 优先项目级；`project` 只读项目级，缺失时回落到用户级。
+
+- 不配置 matcher 时使用本地关键词匹配。
+- 配置 matcher 后，`tool_search` 会把查询和候选工具的名称、描述、分组发送到配置的 `endpoint`（OpenAI 兼容 rerank 服务）。
+- 在允许 preload 的非严格路径上，最近可用的用户文本块也会发送到该服务；严格 PTC 始终跳过 preload。
+- 项目级配置禁止包含明文 `matcher.apiKey`，保存会被拒绝且原文件不变。用户级配置中的 key 以明文保存，不是加密凭据库。不要把真实凭据粘贴到对话里。
+
+<details>
+<summary>运行时配置示例</summary>
+
+```json
+{
+  "version": 1,
+  "scope": "user",
+  "groups": [
+    { "name": "git", "prefixes": ["git_"] },
+    { "name": "web", "tools": ["web_search", "web_fetch"] }
+  ],
+  "matcher": {
+    "endpoint": "https://example.com/v1/rerank",
+    "apiKey": "<API key>",
+    "model": "your-rerank-model",
+    "topN": 10
+  },
+  "preload": { "enabled": false, "topK": 5 }
+}
+```
+
+</details>
+
+这里的 `groups` 只影响工具清单与检索分组；Web 工具页的按需 / 常驻策略保存在 WSC 的 storage domain，不由这个 JSON 控制。
+
+## 运行与维护
+
+- 当前目标版本是 DSH `0.2.2-rc.5` 与 Node.js `24.9+`。插件代码和 `lib/` 变更需要重启 Web 服务；Profile 配置由 DSH 热重载。
+- 标准（Native）会话不减少工具声明。按需暴露依赖当前宿主的 PTC / `system-prompt/assemble` 接缝，升级 DSH 后需要重新验收。
+- 按需 / 常驻不等于停用插件、授予权限或启停 MCP 服务器。工作区默认值只在新建根会话应用；模型和推理强度不改变已产生请求的会话。
+- 技能页没有运行时按工作区隐藏能力，文件变更的可见范围受宿主目录重建影响。
+- 备份 DSH Profile 的 `cordis.patch.yml`、`~/.dsh/storages/dsh_wsc_config.json`、运行时 `dsh-wsc.json` 与技能目录，可保留工具策略、会话默认值、标签和技能改动。
+- 当前包标记为 `private`，没有 npm 发布。制作发布包前先执行 `npm run build`，并检查 `npm pack --dry-run` 的文件清单。
+- 开发检查：`npm run typecheck`、`npm test`、`npm run build`、`node --check client.js`。
+
+## 参考与致谢
+
+本项目参考并受益于以下开源项目：
+
+- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)：宿主运行时、插件 API 与文档。
+- [dsh-tool-search](https://github.com/Letter2025/dsh-tool-search)：部分搜索与工具披露逻辑改编自该项目，采用 MIT 许可证；详见 [NOTICE](./NOTICE)。
+- [dsh-skill-manager](https://github.com/AKS1st/dsh-skill-manager)：技能管理页面的交互与功能设计参考。
+- [dsh-workspace-settings](https://github.com/yakumioto/dsh-workspace-settings)：工作区右键入口与工作区设置的参考实现。
+
+问题与反馈：[GitHub Issues](https://github.com/Wayen-QX/dsh-wsc/issues)
+
+许可证与来源：[MIT](./LICENSE) · [NOTICE](./NOTICE)

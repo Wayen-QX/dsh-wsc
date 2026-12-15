@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest'
-import { readFileSync } from 'node:fs'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { ToolSearchEngine } from '../../src/engine.ts'
@@ -84,23 +83,16 @@ describe('management matcher schema compatibility', () => {
     expect(SETUP_SKILL_CONTENT).toContain('skipped in strict PTC')
     expect(SETUP_SKILL_CONTENT).toContain('last available user text block')
     expect(SETUP_SKILL_CONTENT).toContain('query plus tool names/descriptions/groups')
-    expect(SETUP_SKILL_CONTENT).toContain("the Web panel writes Profile policy or the selected workspace's own tool-policy override")
+    expect(SETUP_SKILL_CONTENT).toContain("The Web panel writes Profile policy or the selected workspace's own tool-policy override")
   })
 
-  it('corrects stale README claims and explains non-encryption and unverified live scope', () => {
-    const detail = readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
-    expect(detail).not.toContain('即打开新会话不再需要重新调整配置')
-    expect(detail).not.toContain('* 为工作区配置 Skill 的加载与隐藏')
-    expect(detail).toContain('新会话默认值编辑直接写入宿主的 settings 命名空间')
-    expect(detail).toContain('子工作区 > 父工作区 > Profile > 默认')
-    expect(detail).toContain('Agent Preset 同样支持工作区层')
-    expect(detail).toContain('首轮开始前按工作区预设重绑定组合')
-    expect(detail).toContain('工作区默认值只在新根会话创建时应用')
-    expect(detail).toContain('严格 PTC 继续跳过 preload')
-    expect(detail).toContain('任务内容可能被发送给该服务')
-    expect(detail).toContain('这不是加密凭据库')
-    expect(detail).toContain('不因本轮修补而完成')
-    expect(detail).toContain('标准（Native）会话无法减少工具暴露')
+  it('states current skill and workspace-default boundaries without stale read-only claims', () => {
+    expect(SETUP_SKILL_CONTENT).not.toContain('Skills are read-only')
+    expect(SETUP_SKILL_CONTENT).not.toContain('Do not claim workspace-scoped Host defaults')
+    expect(SETUP_SKILL_CONTENT).toContain('edits workspace Session defaults')
+    expect(SETUP_SKILL_CONTENT).toContain('manages Skill files')
+    expect(SETUP_SKILL_CONTENT).toContain('Skill file changes can wait for the Host directory watcher')
+    expect(SETUP_SKILL_CONTENT).toContain('use `tool_search` to discover them')
   })
 
   it('documents the project write rejection instead of deleting apiKey or migrating scopes', () => {
