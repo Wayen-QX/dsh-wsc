@@ -112,7 +112,7 @@ describe('source attribution', () => {
 
   it('annotates foreign catalog rows with the observed source and leaves others unknown', () => {
     const tools = {
-      definitions: () => [
+      getAll: () => [
         { name: 'knowledge_search', description: 'K' },
         { name: 'mystery_tool', description: 'M' },
       ],

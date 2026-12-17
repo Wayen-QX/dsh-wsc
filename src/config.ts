@@ -36,6 +36,7 @@ export function projectConfigPath(cwd: string): string {
 export const ToolSearchConfigSchema: z<ToolSearchConfig> = z.object({
   enabled: z.union([z.const('auto'), z.const('on'), z.const('off')]).default('auto'),
   strictPtcOnDemand: z.union([z.boolean(), z.const('auto')]).default(false),
+  nativeOnDemand: z.boolean().default(true),
   thresholdPct: z.number().default(5).min(1).max(100),
   listingMaxTokens: z.number().default(4000).min(100),
   contextWindow: z.number().default(128000).min(1000),

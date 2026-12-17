@@ -52,6 +52,8 @@ export interface DshWscGatewayConfig {
   readonly sessionContext?: (sessionId: string, signal: AbortSignal) => Promise<SkillSessionContext | undefined>
   /** Host default Agent Preset id, used when no workspace layer selects one. */
   readonly hostDefaultPreset?: () => string | undefined
+  /** Re-evaluate Agent restrictions after a WSC-owned policy/config write. */
+  readonly refresh?: () => Promise<void>
 }
 
 /** Host Profile-level defaults surfaced as the Profile layer. */
@@ -448,6 +450,7 @@ export class DshWscGateway extends Service {
       { ...current, revision: current.revision + 1, defaults: defaults as WorkspaceOverride['defaults'] },
       current.revision,
     )
+    await this.refreshRestrictions()
     return json({ ok: true, revision: saved.revision, workspaceId: workspace.id })
   }
 
@@ -462,6 +465,7 @@ export class DshWscGateway extends Service {
       const membership = this.sourceBlockMembership(action.sourceBlockId, action.names)
       if (membership !== undefined) return membership
       const result = await this.saveToolPolicies(store, current, action.names, action.exposure as ToolExposure, true)
+      if (result.changedCount > 0) await this.refreshRestrictions()
       return json({ ok: true, ...result })
     }
     const exposure: ToolExposure = action.method === 'resetToolPolicy' ? 'on-demand' : action.exposure as ToolExposure
@@ -469,6 +473,7 @@ export class DshWscGateway extends Service {
       || this.config.catalog().some(tool => tool.name === action.name)
     if (!knownTool) return failure(404, 'unknown-tool')
     const result = await this.saveToolPolicies(store, current, [action.name], exposure)
+    if (result.changedCount > 0) await this.refreshRestrictions()
     return json({ ok: true, ...result })
   }
 
@@ -508,6 +513,7 @@ export class DshWscGateway extends Service {
     }
     if (changedCount === 0) return json({ ok: true, revision: current.revision, changedCount, workspaceId: workspace.id })
     const saved = await store.saveWorkspace({ ...current, revision: current.revision + 1, tools }, current.revision)
+    await this.refreshRestrictions()
     return json({ ok: true, revision: saved.revision, changedCount, workspaceId: workspace.id })
   }
 
@@ -608,6 +614,15 @@ export class DshWscGateway extends Service {
       ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
       ...(permissionMode === undefined ? {} : { permissionMode }),
       ...(agentPreset === undefined ? {} : { agentPreset }),
+    }
+  }
+
+  /** Re-evaluate mounted Agents after one WSC-owned workspace policy write. */
+  private async refreshRestrictions(): Promise<void> {
+    try {
+      await this.config.refresh?.()
+    } catch (error) {
+      this.ctx.logger.warn(`dsh-wsc: could not refresh Agent tool restrictions: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
 

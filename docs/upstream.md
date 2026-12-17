@@ -21,8 +21,6 @@ The initial P0 implementation copies the following search primitives as a starti
 - `src/groups.ts`
 - `src/matcher.ts`
 - `src/disclosure.ts`
-- `src/ptc.ts`
-- `src/sdk.ts`
 - `src/engine.ts`
 - `src/bridge.ts`
 - `src/setup.ts`
@@ -36,7 +34,7 @@ The reference tests for configuration, groups, matcher, and disclosure were copi
 3. User-facing setup skill is named `dsh-wsc-setup`.
 4. Only `tool_search` and `tool_describe` are registered as eager bridge tools. The generic `tool_call` bridge is not carried into WSC because the approved design uses native direct calls and PTC SDK direct calls instead of the known incompatible generic bridge.
 5. `tool_search` and `tool_describe` warm the real tool into the Agent's next-step visible surface; the Host remains responsible for execution, approval, guards, conditions, and durable events.
-6. The PTC renderer path remains runtime-aware and is not replaced with a fixed function-body prompt.
+6. The earlier WSC-owned PTC SDK renderer (`src/sdk.ts`) and assembly-table helper (`src/ptc.ts`) were removed for the DSH 0.3 line (declared range `>=0.3.0-rc.1 <=0.3.0-rc.3`): the Host now generates declarations and `tools:sdk`, while WSC only installs Agent-scope restrictions and appends the manifest.
 
 ## Not yet claimed
 

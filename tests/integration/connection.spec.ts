@@ -40,14 +40,16 @@ it.skipIf(!install)('keeps the installed bundle RPC in coexistence without regis
     ctx.provide('storageDomain', { open } as never)
     ctx.provide('tools', {
       get: (name: string) => name === 'tool_search' ? {} : undefined,
-      definitions: () => [{ name: tool, description: 'Fixture tool' }],
-      schemas: () => [],
+      getAll: () => [{ name: tool, description: 'Fixture tool' }],
     } as never)
     ctx.provide('skills', { list: async () => [] } as never)
     ctx.provide('sessionQuery', {
-      inspectSession: async (id: string, read: (session: object) => object) => {
+      readSession: async (id: string) => {
         if (id !== 'live-session' && id !== 'cold-session') throw Object.assign(new Error('missing'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
-        return read({ seq: 5, requestHeader: () => ({ tools: [{ name: 'run_code' }] }) })
+        return { events: [
+          { type: 'request/header', seq: 0, data: { header: { tools: [{ name: 'run_code' }] } } },
+          { type: 'turn/start', seq: 1 }, { type: 'turn/end', seq: 2 }, { type: 'turn/start', seq: 3 }, { type: 'turn/end', seq: 4 },
+        ] }
       },
     } as never)
     ctx.provide('agents', { get: (id: string) => id === 'live-session' ? { session: { id } } : undefined } as never)

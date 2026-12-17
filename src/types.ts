@@ -46,6 +46,8 @@ export interface ToolSearchConfig {
   enabled: EnableMode
   /** Auto applies to strict PTC steps only; true requires PTC and a WSC-owned bridge. */
   strictPtcOnDemand?: boolean | 'auto'
+  /** Static Native on-demand switch; default true. `enabled: off` still disables all disclosure. */
+  nativeOnDemand?: boolean
   thresholdPct: number
   listingMaxTokens: number
   contextWindow: number

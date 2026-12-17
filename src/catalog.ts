@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolSchema } from '@deepseek-ai/dsh-llm'
-import type { ToolDefinition, ToolsService } from '@deepseek-ai/dsh-tools'
+import { RUN_CODE_NAME, type ToolDefinition, type ToolRegistry, type ToolsService } from '@deepseek-ai/dsh-tools'
+import type { ScopeKey } from '@deepseek-ai/dsh-scope'
 import { UNKNOWN_CATALOG_SOURCE, type CatalogEntry, type CatalogSource, type CatalogView, type ToolGroupSpec } from './types.ts'
 import { groupFor } from './groups.ts'
 
@@ -33,38 +34,111 @@ export function catalogRow(
   return { name: definition.name, description: definition.description ?? '', source: catalogSourceOf(definition, sourceOf) }
 }
 
-export function profileToolCatalog(
-  tools: Pick<ToolsService, 'definitions'>,
-  sourceOf?: (toolName: string) => CatalogSource | undefined,
-): ProfileToolCatalogRow[] {
-  return tools.definitions().map(definition => catalogRow(definition, sourceOf))
+/** The kind of root that serves an Agent's model-facing declarations. */
+export type AgentCatalogKind = 'native' | 'ptc'
+
+/** The complete catalog one Agent sees before dsh-wsc restricts it. */
+export interface AgentCatalogResolution {
+  readonly kind: AgentCatalogKind
+  /** Complete visible definitions in host order, excluding the `run_code` transport. */
+  readonly definitions: readonly ToolDefinition[]
+  /** A safe diagnostic when no complete catalog could be observed. */
+  readonly diagnostic?: string
+}
+
+/** The nearest host-selected root for an Agent scope, when it was observed. */
+export type ToolRootResolver = (scope: object | undefined) => ToolRegistry | undefined
+
+interface PtcBindingsRegistry extends ToolRegistry {
+  bindings(scope?: ScopeKey): readonly ToolDefinition[]
 }
 
 /**
- * The registry's global view omits tools that plugins register in an Agent or
- * preset scope. The management catalog must include those tools too: they are
- * callable (and policy targets) in their owning scopes, so the union of the
- * global view and every live Agent scope is the complete management surface.
+ * Resolve the complete catalog for one Agent. A PTC root is authoritative only
+ * through its public `bindings(agent)` method; a Native catalog is the host's
+ * selected `getAll(agent)` view. A PTC root that was never observed is detected
+ * from the reserved `run_code` entry and reported as unavailable instead of
+ * being mistaken for a Native catalog or guessed from `run_code`.
+ * @param tools - the host tools service.
+ * @param rootFor - the captured host-selected root lookup, if available.
+ * @param agent - the viewing Agent scope.
+ * @returns the catalog kind, its complete definitions, and an optional diagnostic.
+ */
+export function resolveAgentCatalog(
+  tools: Pick<ToolsService, 'getAll'>,
+  rootFor: ToolRootResolver | undefined,
+  agent: object,
+): AgentCatalogResolution {
+  const root = rootFor?.(agent)
+  if (root !== undefined && typeof (root as Partial<PtcBindingsRegistry>).bindings === 'function') {
+    try {
+      const bindings = (root as PtcBindingsRegistry).bindings(agent as ScopeKey)
+      return {
+        kind: 'ptc',
+        definitions: bindings.filter(definition => definition.name !== RUN_CODE_NAME),
+      }
+    } catch {
+      return {
+        kind: 'ptc',
+        definitions: [],
+        diagnostic: 'The selected PTC tool root did not expose bindings; this Agent keeps its host declarations.',
+      }
+    }
+  }
+  try {
+    const entries = tools.getAll(agent as ScopeKey)
+    if (entries.some(entry => entry.name === RUN_CODE_NAME)) {
+      return {
+        kind: 'ptc',
+        definitions: [],
+        diagnostic: 'The selected PTC tool root was not observable; this Agent keeps its host declarations.',
+      }
+    }
+    return { kind: 'native', definitions: entries }
+  } catch {
+    return { kind: 'native', definitions: [], diagnostic: 'The complete tool catalog is unavailable for this Agent.' }
+  }
+}
+
+/** The unscoped host view, when the unscoped root is available. */
+function unscopedNativeCatalog(tools: Pick<ToolsService, 'getAll'>): readonly ToolDefinition[] {
+  try {
+    return tools.getAll().filter(entry => entry.name !== RUN_CODE_NAME)
+  } catch {
+    return []
+  }
+}
+
+export function profileToolCatalog(
+  tools: Pick<ToolsService, 'getAll'>,
+  sourceOf?: (toolName: string) => CatalogSource | undefined,
+): ProfileToolCatalogRow[] {
+  return unscopedNativeCatalog(tools).map(definition => catalogRow(definition, sourceOf))
+}
+
+/**
+ * The management catalog union: the unscoped Native view plus the complete
+ * catalog each live Agent sees. PTC Agents contribute their root bindings;
+ * Native Agents contribute their selected registry entries. Scoped tools that
+ * the unscoped view omits are still callable policy targets, so they belong in
+ * the union.
  * @param tools - the tool registry.
  * @param scopes - live Agent contexts to include.
  * @param sourceOf - observed source attribution.
- * @returns unique rows, global view first.
+ * @param rootFor - the captured host-selected root lookup.
+ * @returns unique rows, unscoped view first.
  */
 export function unionToolCatalog(
-  tools: Pick<ToolsService, 'definitions'>,
+  tools: Pick<ToolsService, 'getAll'>,
   scopes: readonly object[],
   sourceOf?: (toolName: string) => CatalogSource | undefined,
+  rootFor?: ToolRootResolver,
 ): ProfileToolCatalogRow[] {
   const rows = profileToolCatalog(tools, sourceOf)
   const seen = new Set(rows.map(row => row.name))
   for (const scope of scopes) {
-    let definitions: readonly ToolDefinition[]
-    try {
-      definitions = tools.definitions(scope as never)
-    } catch {
-      continue
-    }
-    for (const definition of definitions) {
+    const resolution = resolveAgentCatalog(tools, rootFor, scope)
+    for (const definition of resolution.definitions) {
       if (seen.has(definition.name)) continue
       seen.add(definition.name)
       rows.push(catalogRow(definition, sourceOf))
@@ -92,7 +166,7 @@ export function estimateTokens(text: string): number {
 
 /**
  * Snapshot the model-visible tool catalog as group-annotated rows.
- * @param schemas - the registry's visible schemas (`ctx.tools.schemas(scope)`).
+ * @param schemas - visible schemas or complete tool definitions.
  * @param groups - the configured groups used to annotate each tool.
  * @returns catalog rows in schema order.
  */

@@ -6,12 +6,12 @@
 
 [**English**](./README.en.md) · [**中文**](./README.md)
 
-[![DSH 0.2.2-rc.5](https://img.shields.io/badge/DSH-0.2.2--rc.5-2f6feb)](https://github.com/deepseek-ai/deepseek-harness)
-[![Node.js >= 24.9](https://img.shields.io/badge/Node.js-%3E%3D24.9-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org)
+[![DSH 0.3.0-rc.1–rc.3](https://img.shields.io/badge/DSH-0.3.0--rc.1--rc.3-2f6feb)](https://github.com/deepseek-ai/deepseek-harness)
+[![Node.js ^24.22.3 || >=26.13.1](https://img.shields.io/badge/Node.js-%5E24.22.3%20%7C%7C%20%3E%3D26.13.1-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org)
 [![TypeScript 5.9](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-一个面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）的独立 bundle 插件。它在 PTC 会话中按需暴露工具，让每个工作区拥有自己的工具策略与新建会话默认值，并在 Web 面板中管理跨来源 Skills。
+一个面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）的独立 bundle 插件。它在 Native 与 PTC 会话中按需暴露工具，让每个工作区拥有自己的工具策略与新建会话默认值，并在 Web 面板中管理跨来源 Skills。
 
 </div>
 
@@ -23,7 +23,7 @@
 
 | 想做什么 | 可以怎样做 |
 | --- | --- |
-| 在 PTC 会话中缩小首轮工具声明 | 首轮只声明 `tool_search`、`tool_describe` 和工具清单；命中的业务工具在后续安全步骤展开。 |
+| 在 Native 与 PTC 会话中缩小首轮工具声明 | 默认通过 Agent 作用域限制隐藏 deferred 业务工具，首轮只保留入口、常驻与 warm 工具和工具清单；命中的业务工具在后续安全步骤展开。 |
 | 让每个项目使用自己的工具策略 | 工具按来源分块，支持整块切换「按需 / 常驻」；策略按规范目录前缀继承，并显示生效层。 |
 | 为新会话准备统一默认值 | 在 Profile 或工作区层设置模型、推理强度、Agent Preset 与权限模式。 |
 | 集中管理 Skills | 浏览用户、全部已登记工作区、系统内置、预设和插件技能；查看或编辑文件、导入导出、打标签、禁用或复制。 |
@@ -31,12 +31,19 @@
 
 ## 安装并试用
 
-需要 Node.js 24.9.0 或更高版本，以及 DSH `0.2.2-rc.5`。当前包标记为 `private`，没有发布到 npm；请使用发布包或从源码构建。把 `<profile>` 换成实际 profile 名称。
+需要 Node.js `^24.22.3 || >=26.13.1`（推荐 24.22.3）和 DSH `>=0.3.0-rc.1 <=0.3.0-rc.3`（0.3.0-rc.1 至 rc.3）；只声明这一条 0.3 预发布宿主线。当前包标记为 `private`，没有发布到 npm。下一版本计划为 package version `0.2.0` / tag `v0.2.0`，尚未创建 tag 或 release；在此之前请从源码构建。把 `<profile>` 换成实际 profile 名称。
 
-拿到本版本的发布包 `dsh-wsc-0.1.0.tgz` 后，在文件所在目录运行：
+| 版本 | DSH | Node.js | 状态 |
+| --- | --- | --- | --- |
+| v0.2.0 | `>=0.3.0-rc.1 <=0.3.0-rc.3` | `^24.22.3 || >=26.13.1` | 计划 tag `v0.2.0`（尚未创建）；从源码构建 |
+| v0.1.0 | `0.2.2-rc.5` | `>=24.9` | 回滚版本 |
+
+`v0.1.0` 保留为 DSH `0.2.2-rc.5` 的最后一个回滚版本。DSH 0.3 的 Profile 安装、真实凭据与在线验收需要单独授权，本版本尚未进行。
+
+拿到本版本的发布包 `dsh-wsc-0.2.0.tgz` 后，在文件所在目录运行：
 
 ```sh
-dsh plugin --profile <profile> add ./dsh-wsc-0.1.0.tgz
+dsh plugin --profile <profile> add ./dsh-wsc-0.2.0.tgz
 ```
 
 也可以从源码构建并打包：
@@ -45,33 +52,27 @@ dsh plugin --profile <profile> add ./dsh-wsc-0.1.0.tgz
 npm ci
 npm run build
 npm pack
-dsh plugin --profile <profile> add ./dsh-wsc-0.1.0.tgz
+dsh plugin --profile <profile> add ./dsh-wsc-0.2.0.tgz
 ```
 
 重启 DSH 的 Web 服务并刷新页面。
 
-1. 新建 Web 会话时选择 **PTC** Agent 预设。
+1. 新建 Web 会话时选择需要的 **Native** 或 **PTC** Agent 预设；严格 PTC 的按需展示由 `strictPtcOnDemand` 控制。
 2. 打开「设置 → 工作区控制」，或在侧边栏工作区上右键选择「工作区控制…」。
 3. 在「常规 / 工具 / Skills / 诊断」中查看默认值、工具策略与技能。
 4. 会话输入区的状态行可点开，查看当前 Profile 的常驻工具精简列表；弹层中的齿轮和「常驻工具」标题可直接打开当前工作区的工作区控制面板。
 
 不需要另装 `dsh-tool-search`。检测到已有搜索桥时，WSC 保留原路径，只提供界面与策略存储。
 
-## 按需暴露只适用于 PTC 预设
+## 按需暴露与宿主声明
 
-在线实测（DSH 0.2.2-rc.5，`deepseek-flash`）：
+本版本支持 DSH `>=0.3.0-rc.1 <=0.3.0-rc.3`（0.3.0-rc.1 至 rc.3）。Native 与严格 PTC 会话共用 Agent 作用域的宿主限制：WSC 在限制前读取完整目录，只把继承的 deferred 业务工具加入 deny；bridge、管理工具、`skill`、`run_code`、core、工作区常驻、preload 与 warm 工具保持可见。注册在 Agent 自身作用域的工具不受该限制影响，因此始终可见。
 
-| 会话 | 首轮业务工具声明 | 首轮上下文 |
-| --- | --- | --- |
-| PTC，按需展示 | 仅 `tool_search` / `tool_describe` + 清单 | 7,654 tokens |
-| PTC，完整声明 | 全部业务工具 | 29,638 tokens |
-| 标准（Native），任意 WSC 配置 | 全部业务工具 | 21,982 tokens（四种配置完全一致） |
+Native 默认启用按需隐藏，可用静态配置 `nativeOnDemand: false` 关闭（`enabled: off` 会同时关闭 Native 与 PTC 的按需展示）；严格 PTC 继续由 `strictPtcOnDemand` 控制。目录规模、清单预算和 `enabled: on` 的强制语义保持不变。
 
-数值随模型、预设和已安装工具变化，以上是一次实测结果。PTC 自身的 `run_code` 传输工具仍在宿主工具表中，不计作业务工具。
+宿主生成实际声明、`tools:sdk` 与工具更新投影；WSC 不渲染 SDK、不伪造 `tool-addition`/`tool-removal`，也不提供通用 `tool_call` 桥。搜索或描述成功只把工具加入当前 Session 的有界 warm 集（受 `maxWarmTools` 限制），并在下一安全步骤生效；已经捕获 `ToolStep` 的当前步骤保持不变。业务工具调用仍经过宿主的审批、守卫和会话事件；按需显示不是权限控制。
 
-原因在宿主接缝：`system-prompt/assemble` 拿到的装配对象不含 `tools`，宿主在这个钩子之后才回填 provider 的工具表，因此 WSC 对 Native 工具声明的改写会被丢弃。**当前版本的标准（Native）会话无法减少工具暴露**；需要控制声明 token 时请选择 PTC 预设。
-
-PTC SDK 冷启动只声明 `tool_search`、`tool_describe` 和受预算约束的清单。`tool_search` 或 `tool_describe` 命中的工具会进入当前 Session 的 warm 集（受 `maxWarmTools` 限制），并在下一安全步骤展开真实工具。业务工具调用仍经过宿主的审批、守卫和会话事件；按需显示不是权限控制。
+离线验证在 DSH `0.3.0-rc.1`、`0.3.0-rc.2` 与 `0.3.0-rc.3` 上使用了真实的 Native/PTC 注册表、`ToolStep`、`ToolsService`、Session 服务与 Agent Loop 夹具，验证了限制会缩小宿主生成的声明/SDK、warm 后的工具在下一安全步骤出现。真实 DSH 0.3 Profile 安装和在线验收尚未进行。
 
 ## 工作区控制
 
@@ -196,8 +197,9 @@ Skills 标签提供设置分区与工作区对话框共用的管理页：
 
 ## 运行与维护
 
-- 当前目标版本是 DSH `0.2.2-rc.5` 与 Node.js `24.9+`。插件代码和 `lib/` 变更需要重启 Web 服务；Profile 配置由 DSH 热重载。
-- 标准（Native）会话不减少工具声明。按需暴露依赖当前宿主的 PTC / `system-prompt/assemble` 接缝，升级 DSH 后需要重新验收。
+- 当前目标版本是 DSH `>=0.3.0-rc.1 <=0.3.0-rc.3` 与 Node.js `^24.22.3 || >=26.13.1`（推荐 24.22.3）。插件代码和 `lib/` 变更需要重启 Web 服务；Profile 配置由 DSH 热重载。
+- Native 默认启用按需隐藏，可通过静态配置 `nativeOnDemand: false` 关闭；严格 PTC 按 `strictPtcOnDemand` 控制。真实 DSH 0.3 Profile 的在线验收另行授权。
+- 版本计划：package version `0.2.0` / tag `v0.2.0`（尚未创建）；`v0.1.0` 保留为 DSH `0.2.2-rc.5` 回滚版本。
 - 按需 / 常驻不等于停用插件、授予权限或启停 MCP 服务器。工作区默认值只在新建根会话应用；模型和推理强度不改变已产生请求的会话。
 - 技能页没有运行时按工作区隐藏能力，文件变更的可见范围受宿主目录重建影响。
 - 备份 DSH Profile 的 `cordis.patch.yml`、`~/.dsh/storages/dsh_wsc_config.json`、运行时 `dsh-wsc.json` 与技能目录，可保留工具策略、会话默认值、标签和技能改动。

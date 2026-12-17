@@ -1,5 +1,5 @@
 import type { ToolSchema } from '@deepseek-ai/dsh-llm'
-import type { PromptAssembly, PromptPresentation } from '@deepseek-ai/dsh-system-prompt'
+import type { PromptPresentation } from '@deepseek-ai/dsh-system-prompt'
 import type { CatalogEntry } from './types.ts'
 import { buildGroupSummary, buildGroupedManifest } from './groups.ts'
 import { estimateTokens } from './catalog.ts'
@@ -19,6 +19,13 @@ export const MANIFEST_CONTEXT = 'dsh-wsc:catalog'
  * deferred tools (listed, not directly callable) for its visible set.
  */
 export const MANIFEST_HEADER = 'Deferred tool catalog — these tools are NOT directly callable. Call tool_search to find one and tool_describe to load its schema; the searched or described tool is injected into your visible tools for the next safe step.'
+
+/**
+ * Framing header for a strict `ptc` scope. The discovery tools are bindings of
+ * `run_code`, not direct model calls, so the Native header's direct-call
+ * instructions would name calls this scope rejects.
+ */
+export const PTC_MANIFEST_HEADER = 'Deferred tool catalog — these tools are NOT declared in the generated SDK. Inside run_code, call `await tools.tool_search({ query })` to rank them and `await tools.tool_describe({ name })` to load a schema, then invoke one with `await tools.<name>({ ... })`. A searched, described, or called tool is declared in your SDK for later turns.'
 
 /** Inputs the tier decision needs; all sizes in tokens except the sizes. */
 export interface TierInput {
@@ -117,20 +124,6 @@ function bridgeFallbackDescription(name: string): string {
     case 'tool_describe': return 'Load the full schema of one deferred tool.'
     default: return 'Tool search bridge.'
   }
-}
-
-/**
- * Apply the slimmed surface to an assembly: replace `assembly.tools` and, for
- * tiers 1-3, append the manifest as a runtime context (sections may be
- * replaced by a complete prompt; contexts survive). Pure and idempotent —
- * the catalog comes from the registry, never from the incoming assembly.
- * @param assembly - the settled assembly from the waterfall chain.
- * @param disclosure - the computed slimmed surface.
- * @returns the transformed assembly.
- */
-export function applyDisclosure(assembly: PromptAssembly, disclosure: DisclosureResult): PromptAssembly {
-  if (disclosure.tier === 0) return assembly
-  return withManifest({ ...assembly, tools: disclosure.tools }, disclosure.manifest)
 }
 
 /**

@@ -17,7 +17,7 @@ describe('Workspace Control Client wiring', () => {
     expect(client).not.toContain('dsh-wsc-overlay')
     expect(client).toContain('dsh-wsc-source-cell')
     expect(client).toContain('sourceLabel(row)')
-    expect(client).toContain("ptcNote: '注：dsh@0.2.2-rc.5 仅 PTC 预设可减少工具暴露'")
+    expect(client).toContain("ptcNote: '注：按需展示同时适用于 Native 与 PTC；Native 由 nativeOnDemand 控制（默认开启），严格 PTC 由 strictPtcOnDemand 控制。发现的工具在下一安全步骤生效。'")
     expect(client).toContain("className: 'dsh-wsc-popover-foot' }, t('ptcNote')")
     expect(client).toContain("className: 'dsh-wsc-alert' }, t('ptcNote')")
   })
@@ -162,7 +162,7 @@ describe('Workspace Control Client wiring', () => {
     expect(client).toContain('modelLabelOf(group, model, localeId)')
   })
 
-  it('styles the PTC preset note as a warning box like the unknown-source alert', () => {
+  it('styles the exposure note as a warning box like the unknown-source alert', () => {
     expect(client).toContain("h('div', { className: 'dsh-wsc-alert' }, t('ptcNote'))")
     expect(client).toContain("h('div', { className: 'dsh-wsc-alert' }, t('unknownSource'))")
   })
@@ -523,5 +523,23 @@ describe('Workspace Control Client wiring', () => {
     expect(labels.zh.skillEffectNote).toContain('目录可能延迟重建')
     expect(labels.en.skillEffectNote).toContain('no runtime per-workspace skill hiding')
     expect(labels.en.skillEffectNote).toContain('may rebuild after a delay')
+    expect(labels.zh.ptcNote).toContain('nativeOnDemand')
+    expect(labels.zh.ptcNote).toContain('strictPtcOnDemand')
+    expect(labels.en.ptcNote).toContain('nativeOnDemand')
+    expect(labels.en.ptcNote).toContain('strictPtcOnDemand')
+  })
+
+  it('keeps both locale descriptions on nativeOnDemand semantics without stale host claims', () => {
+    const zh = JSON.parse(readFileSync(new URL('../../locale/zh.json', import.meta.url), 'utf8')) as { meta: { description: string } }
+    const en = JSON.parse(readFileSync(new URL('../../locale/en.json', import.meta.url), 'utf8')) as { meta: { description: string } }
+    for (const description of [zh.meta.description, en.meta.description]) {
+      expect(description).toContain('nativeOnDemand')
+      expect(description).toContain('strictPtcOnDemand')
+      expect(description).not.toContain('0.2.2-rc.5')
+      expect(description).not.toContain('cannot reduce')
+      expect(description).not.toContain('无法减少')
+    }
+    expect(zh.meta.description).toContain('Agent 自身作用域')
+    expect(en.meta.description).toContain("Agent's own scope")
   })
 })

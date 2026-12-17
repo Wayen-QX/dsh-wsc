@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyDisclosure, budgetFor, computeDisclosure, computeTier, MANIFEST_CONTEXT, MANIFEST_HEADER } from '../../src/disclosure.ts'
+import { budgetFor, computeDisclosure, computeTier, MANIFEST_HEADER } from '../../src/disclosure.ts'
 import type { CatalogEntry } from '../../src/types.ts'
 
 function entry(name: string, description: string): CatalogEntry {
@@ -82,23 +82,5 @@ describe('computeDisclosure', () => {
     const names = result.tools.map(tool => tool.name)
     expect(names).toEqual(['core_tool', 'tool_search', 'tool_describe'])
     expect(result.tools.find(tool => tool.name === 'tool_search')?.description).toContain('Search')
-  })
-})
-
-describe('applyDisclosure', () => {
-  const assembly = { sections: [], contexts: [], tools: [], variables: {} }
-
-  it('leaves the assembly untouched at tier 0', () => {
-    expect(applyDisclosure(assembly, { tier: 0, tools: [], manifest: '' })).toBe(assembly)
-  })
-
-  it('replaces tools and appends the framed manifest as a runtime context', () => {
-    const out = applyDisclosure(assembly, {
-      tier: 1,
-      tools: [{ name: 'tool_search', description: 'd', parameters: { type: 'object', properties: {} } }],
-      manifest: `${MANIFEST_HEADER}\n\n## git\n- git_status`,
-    })
-    expect(out.tools.map(tool => tool.name)).toEqual(['tool_search'])
-    expect(out.contexts).toEqual([{ name: MANIFEST_CONTEXT, text: `${MANIFEST_HEADER}\n\n## git\n- git_status` }])
   })
 })

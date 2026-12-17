@@ -80,8 +80,8 @@ describe('management matcher schema compatibility', () => {
 
   it('documents optional network payloads and current capabilities without requesting keys in chat', () => {
     expect(SETUP_SKILL_CONTENT).toContain('Do not ask the user to paste real keys into chat')
-    expect(SETUP_SKILL_CONTENT).toContain('skipped in strict PTC')
-    expect(SETUP_SKILL_CONTENT).toContain('last available user text block')
+    expect(SETUP_SKILL_CONTENT).not.toContain('skipped in strict PTC')
+    expect(SETUP_SKILL_CONTENT).toContain('Eligible preload sends the last available user text block')
     expect(SETUP_SKILL_CONTENT).toContain('query plus tool names/descriptions/groups')
     expect(SETUP_SKILL_CONTENT).toContain("The Web panel writes Profile policy or the selected workspace's own tool-policy override")
   })
@@ -93,6 +93,13 @@ describe('management matcher schema compatibility', () => {
     expect(SETUP_SKILL_CONTENT).toContain('manages Skill files')
     expect(SETUP_SKILL_CONTENT).toContain('Skill file changes can wait for the Host directory watcher')
     expect(SETUP_SKILL_CONTENT).toContain('use `tool_search` to discover them')
+  })
+
+  it('documents Native on-demand semantics and the Agent-owned-tool boundary', () => {
+    expect(SETUP_SKILL_CONTENT).toContain('nativeOnDemand')
+    expect(SETUP_SKILL_CONTENT).toContain('strictPtcOnDemand')
+    expect(SETUP_SKILL_CONTENT).toContain('registered directly in an Agent')
+    expect(SETUP_SKILL_CONTENT).not.toContain('Native on-demand exposure')
   })
 
   it('documents the project write rejection instead of deleting apiKey or migrating scopes', () => {

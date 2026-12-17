@@ -1,51 +1,62 @@
 import { Context } from '@deepseek-ai/cordis'
-import type { Agent } from '@deepseek-ai/dsh-agent'
-import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import type { AgentHandle } from '@deepseek-ai/dsh-agent'
+import AgentRegistry from '@deepseek-ai/dsh-agent'
+import AgentLoop from '@deepseek-ai/dsh-agent-loop'
+import * as llm from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { PtcRuntime, type PtcRunRequest, type PtcRunResult, type PtcRunSpec } from '@deepseek-ai/dsh-ptc-runtime'
+import { checkSessionLog, SessionId, type SessionHeader } from '@deepseek-ai/dsh-session'
+import { ArraySessionData, SessionDataService, type SessionData, type SessionDataCreateOptions } from '@deepseek-ai/dsh-session-data'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import SkillRegistry from '@deepseek-ai/dsh-skill'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import * as nativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
-import * as ptcExecutor from '@deepseek-ai/dsh-tool-executor-ptc'
+import * as ptc from '@deepseek-ai/dsh-tool-registry-ptc'
+import * as native from '@deepseek-ai/dsh-tool-registry-native'
 import { defineTool, ToolsService } from '@deepseek-ai/dsh-tools'
 import { expect, it, vi } from 'vitest'
 import { RuntimeConfigStore } from '../../src/config.ts'
-import { createMemoryWorkspaceConfigDomain, WorkspaceConfigStore } from '../../src/config-store.ts'
-import { MANIFEST_CONTEXT } from '../../src/disclosure.ts'
 import * as wsc from '../../src/index.ts'
 import type { ToolSearchConfig } from '../../src/types.ts'
 
-const config: ToolSearchConfig = {
-  enabled: 'auto', strictPtcOnDemand: true, minCatalogSize: 100,
-  thresholdPct: 5, listingMaxTokens: 4000, contextWindow: 128000,
-  searchDefaultLimit: 5, maxSearchLimit: 20, configScope: 'user',
-  core: ['todo_write'], matcherTimeoutMs: 1000, maxWarmTools: 8,
+class MemorySessionData extends SessionDataService {
+  protected override async createData(header: SessionHeader, options: SessionDataCreateOptions): Promise<SessionData> {
+    const log = checkSessionLog(header.id, header, options.seed, options.inheritedEventCount, 'detached')
+    return new ArraySessionData(log, this)
+  }
+  override async open(): Promise<never> {
+    throw new Error('fixture does not open stored sessions')
+  }
 }
+
 const target = 'fixture_mcp_lookup'
 const bystander = 'fixture_plugin_lookup'
-const unadmitted = 'locked_hidden_nebula'
 const selection = { provider: 'fixture', model: 'fixture' }
+const config: ToolSearchConfig = {
+  enabled: 'on', strictPtcOnDemand: 'auto', minCatalogSize: 0,
+  thresholdPct: 5, listingMaxTokens: 4000, contextWindow: 128000,
+  searchDefaultLimit: 5, maxSearchLimit: 20, configScope: 'user',
+  core: [], matcherTimeoutMs: 1000, maxWarmTools: 8, sourceAttribution: 'off',
+}
 
-// Exercise real PTC dispatch without running programs or spawning a process. The
-// fake runtime calls exactly one registered binding for each known test input.
 class FixtureRuntime extends PtcRuntime {
   readonly language = 'typescript'
   readonly isolation = 'fixture'
   override get programFormat() { return 'repl' as const }
-
   resolve(request: PtcRunRequest): PtcRunSpec {
     return { ...request, cwd: request.cwd ?? process.cwd(), timeoutMs: null }
   }
-
   async run(spec: PtcRunSpec): Promise<PtcRunResult> {
     const tools = spec.bindings.find(binding => binding.global === 'tools')?.functions
     try {
-      if (spec.program === 'search-fixture') return { logs: [], value: await tools!.tool_search!({ query: target, limit: 1 }) }
-      if (spec.program === 'call-fixture') return { logs: [], value: await tools![target]!({}) }
-      if (spec.program === 'search-unadmitted') return { logs: [], value: await tools!.tool_search!({ query: unadmitted, limit: 1 }) }
-      if (spec.program === 'describe-unadmitted') return { logs: [], value: await tools!.tool_describe!({ name: unadmitted }) }
+      if (spec.program === 'discover') return { output: [], value: await tools!.tool_search!({ query: target, limit: 1 }) }
+      if (spec.program === 'invoke') {
+        const value = await tools![target]!({})
+        return { output: [{ type: 'text' as const, text: String(value) }], value: value as never }
+      }
       throw new Error('unexpected fixture input')
     } catch (error) {
-      return { logs: [], error: { kind: 'exception', message: error instanceof Error ? error.message : String(error) } }
+      return { output: [], error: { kind: 'exception', message: error instanceof Error ? error.message : String(error) } }
     }
   }
 }
@@ -54,149 +65,111 @@ function fixtureDefinition(name: string, execute = vi.fn(async () => 'fixture ou
   return defineTool({ name, description: name, parameters: {}, output: { schema: { type: 'string' }, render: () => [] }, execute })
 }
 
-async function withWsc(
-  test: (root: Context, invokeTool: ReturnType<typeof vi.fn>, store: WorkspaceConfigStore) => Promise<void>,
-  mode: 'ptc' | 'native' = 'ptc',
-  configOverrides: Partial<ToolSearchConfig> = {},
-) {
-  const originalResolve = vi.spyOn(RuntimeConfigStore.prototype, 'resolve').mockResolvedValue({
-    config: { core: [bystander] }, scope: 'user', path: 'fixture-only',
-  })
-  const root = new Context()
-  const domain = createMemoryWorkspaceConfigDomain()
-  const invokeTool = vi.fn(async () => 'fixture outcome')
-  const prompt = root.plugin(SystemPrompt)
-  const tools = root.plugin(ToolsService)
-  const skills = root.plugin(SkillRegistry)
-  const runtime = root.plugin(FixtureRuntime)
-  const services = root.plugin(ctx => {
-    ctx.provide('workingDirectory', { ensure: async () => process.cwd() } as never)
-    ctx.provide('storageDomain', { open: async () => domain } as never)
-  })
-  const executor = mode === 'ptc' ? root.plugin(ptcExecutor, ptcExecutor.Config({})) : root.plugin(nativeExecutor)
-  const plugin = root.plugin(wsc, wsc.Config({ ...config, ...configOverrides }))
-  try {
-    await Promise.all([prompt, tools, skills, runtime, services, executor, plugin].map(fiber => fiber.await()))
-    root.tools.register(fixtureDefinition(target, invokeTool))
-    for (const name of [bystander, 'todo_write', 'skill']) root.tools.register(fixtureDefinition(name))
-    root.tools.register(fixtureDefinition(unadmitted), { when: () => false })
-    await test(root, invokeTool, new WorkspaceConfigStore(domain))
-  } finally {
-    try {
-      for (const fiber of [plugin, executor, services, runtime, skills, tools, prompt]) await fiber.dispose()
-    } finally {
-      originalResolve.mockRestore()
-    }
-  }
+function systemText(request: GenerateOptions): string {
+  return request.messages.flatMap(message => message.role === 'system'
+    ? message.content.flatMap(block => block.type === 'text' ? [block.text] : []) : []).join('\n')
 }
 
-const sdkText = (assembly: Awaited<ReturnType<SystemPrompt['assemble']>>) => assembly.sections.find(section => section.name === 'tools:sdk')?.text
+function sdkNames(prompt: string): string[] {
+  const matches = Array.from(prompt.matchAll(/^interface ToolArgsMap \{\n([\s\S]*?)^\}/gm))
+  const argsMap = matches.at(-1)?.[1] ?? ''
+  return Array.from(argsMap.matchAll(/^ {2}([A-Za-z_]\w*):/gm), match => match[1]!)
+}
 
-it('keeps only discovery declarations at cold start and uses the real guarded PTC pipeline after discovery', async () => {
-  await withWsc(async (root, invokeTool) => {
-    const agent = { ctx: root, session: { id: 'fixture-agent', header: {}, append: vi.fn() } } as unknown as Agent
-    const signal = new AbortController().signal
-    let id = 0
-    const step = async (program?: string) => {
-      const toolSet = await root.tools.resolve({ agent, modelSelection: selection, signal })
-      try {
-        const assembly = await root.systemPrompt.assemble({ scope: agent, modelSelection: selection, signal, toolSet })
-        if (program === undefined) return { assembly }
-        const batch = await root.tools.execute({ agent, signal, toolSet, maxParallelToolCalls: 1, calls: [{
-          type: 'tool-call', id: ToolCallId(`fixture-${++id}`), name: 'run_code',
-          arguments: JSON.stringify({ code: program, description: 'Run a test-only binding' }),
-        }] })
-        return { assembly, result: batch.results[0]?.result }
-      } finally {
-        toolSet.dispose()
+it('shrinks the host-generated PTC SDK and exposes warmed bindings at the next step', async () => {
+  const runTarget = vi.fn(async () => 'fixture outcome')
+  const guardObserved: string[] = []
+  const requests: { request: GenerateOptions; promptAtDispatch: string }[] = []
+  let index = 0
+  class CaptureAdapter extends llm.LlmAdapter {
+    async *stream(request: GenerateOptions): AsyncIterable<StreamChunk> {
+      request.signal?.throwIfAborted()
+      requests.push({ request, promptAtDispatch: systemText(request) })
+      const program = index === 0 ? 'discover' : index === 1 ? 'invoke' : undefined
+      index += 1
+      if (program !== undefined) {
+        const id = llm.ToolCallId(`wsc-fixture-call-${index}`)
+        const args = JSON.stringify({ code: program, description: 'Run a fixture binding' })
+        yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+        yield { type: 'tool-call-delta', index: 0, id, name: 'run_code', argumentsDelta: args }
+        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id, name: 'run_code', arguments: args } }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+        return
       }
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text: 'done' }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: 'done' } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
     }
-
-    // Check the host-owned tool table as well as the model-visible SDK.
-    const initial = (await step()).assembly
-    expect(initial.tools.map(tool => tool.name)).toEqual(['run_code'])
-    const initialSdk = sdkText(initial)
-    expect(initialSdk).toContain('tool_describe:')
-    expect(initialSdk).toContain('tool_search:')
-    for (const name of [target, bystander, 'todo_write', 'skill', 'tool_slimmer_catalog', 'tool_slimmer_update_config', 'tool_call']) {
-      expect(initialSdk, name).not.toContain(`${name}:`)
-    }
-    expect(initial.contexts.some(context => context.name === MANIFEST_CONTEXT && context.text.includes(target))).toBe(true)
-    expect(root.tools.get('tool_call')).toBeUndefined()
-    expect(JSON.stringify(initial)).not.toContain(unadmitted)
-    const hiddenSearch = (await step('search-unadmitted')).result
-    expect(hiddenSearch).toMatchObject({ isError: false })
-    expect(JSON.stringify(hiddenSearch)).not.toContain(unadmitted)
-    const hiddenDescribe = (await step('describe-unadmitted')).result
-    expect(hiddenDescribe).toMatchObject({ isError: false })
-    expect(JSON.stringify(hiddenDescribe)).toContain(`unknown tool`)
-    expect((await step('search-fixture')).result).toMatchObject({ isError: false })
-
-    let deny = true
-    const observed: string[] = []
-    root.tools.guard(exec => {
-      if (exec.name !== target) return
-      observed.push(exec.name)
-      return deny ? 'fixture denial' : undefined
+  }
+  const resolve = vi.spyOn(RuntimeConfigStore.prototype, 'resolve').mockResolvedValue({
+    config: {}, scope: 'user', path: 'fixture-only',
+  })
+  const network = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('network forbidden in fixture'))
+  const root = new Context()
+  const fibers: { await(): Promise<unknown>; dispose(): Promise<void> }[] = []
+  const mount = async (...plugins: typeof fibers) => {
+    fibers.push(...plugins)
+    await Promise.all(plugins.map(fiber => fiber.await()))
+  }
+  let handle: AgentHandle | undefined
+  try {
+    await mount(
+      root.plugin(MemorySessionData), root.plugin(SessionProjectionRegistry), root.plugin(SessionStore),
+      root.plugin(AgentRegistry), root.plugin(llm.LlmRuntime), root.plugin(SystemPrompt),
+      root.plugin(ToolsService), root.plugin(SkillRegistry),
+      root.plugin(ctx => {
+        ctx.provide('workingDirectory', { ensure: async () => process.cwd() } as never)
+      }),
+    )
+    await mount(root.plugin(FixtureRuntime), root.plugin(native), root.plugin(wsc, wsc.Config(config)))
+    await mount(root.plugin(AgentLoop, { maxParallelToolCalls: 1 }))
+    const fixture = root.plugin({
+      inject: ['llm', 'tools'],
+      apply(ctx: Context) {
+        ctx.llm.registerAdapter([selection.provider], new CaptureAdapter())
+        ctx.tools.register(fixtureDefinition(target, runTarget))
+        ctx.tools.register(fixtureDefinition(bystander))
+        ctx.tools.guard(exec => {
+          if (exec.name === target) guardObserved.push(exec.name)
+          return undefined
+        })
+      },
     })
-    const blocked = await step('call-fixture')
-    expect(blocked.assembly.tools.map(tool => tool.name)).toEqual(['run_code'])
-    expect(sdkText(blocked.assembly)).toContain(`${target}:`)
-    expect(sdkText(blocked.assembly)).not.toContain(`${bystander}:`)
-    expect(sdkText(initial)).toBe(initialSdk)
-    expect(blocked.result).toMatchObject({ isError: true })
-    expect(observed).toEqual([target])
-    expect(invokeTool).not.toHaveBeenCalled()
-
-    deny = false
-    expect((await step('call-fixture')).result).toMatchObject({ isError: false, value: { result: 'fixture outcome' } })
-    expect(observed).toEqual([target, target])
-    expect(invokeTool).toHaveBeenCalledTimes(1)
-  })
-})
-
-it('reads explicit Profile policy at each new assembly and will not take over an existing bridge', async () => {
-  await withWsc(async (root, _invokeTool, store) => {
-    const initial = await root.systemPrompt.assemble()
-    const originalProfile = store.profile()
-    expect(sdkText(initial)).not.toContain(`${bystander}:`)
-    await store.saveProfile({ ...originalProfile, revision: 1, tools: { [bystander]: 'resident' } }, 0)
-    const resident = await root.systemPrompt.assemble()
-    expect(sdkText(resident)).toContain(`${bystander}:`)
-    expect(sdkText(initial)).not.toContain(`${bystander}:`)
-    await store.saveProfile({ ...originalProfile, revision: 2 }, 1)
-    const restored = await root.systemPrompt.assemble()
-    expect(sdkText(restored)).not.toContain(`${bystander}:`)
-    expect(sdkText(resident)).toContain(`${bystander}:`)
-    expect([initial, resident, restored].map(assembly => assembly.tools.map(tool => tool.name))).toEqual([
-      ['run_code'], ['run_code'], ['run_code'],
-    ])
-    const existing = root.tools.get('tool_search')
-    expect(existing).toBeDefined()
-    expect(() => wsc.apply(root, wsc.Config(config))).toThrow('only tool search bridge')
-    expect(root.tools.get('tool_search')).toBe(existing)
-  })
-})
-
-it('rejects strict PTC mode on a Native executor instead of exposing the full table', async () => {
-  await withWsc(async root => {
-    await expect(root.systemPrompt.assemble()).rejects.toThrow('requires a strict PTC executor')
-  }, 'native')
-})
-
-it('falls back to the complete Native declaration when auto lacks a verified tool-update producer', async () => {
-  await withWsc(async root => {
-    const assembly = await root.systemPrompt.assemble()
-    const names = assembly.tools.map(tool => tool.name)
-    expect(names).toEqual(expect.arrayContaining([target, bystander, 'todo_write', 'skill', 'tool_search', 'tool_describe']))
-    expect(assembly.contexts.some(context => context.name === MANIFEST_CONTEXT)).toBe(false)
-  }, 'native', { strictPtcOnDemand: 'auto' })
-})
-
-it('preserves the PTC runtime program format when re-rendering declarations', async () => {
-  await withWsc(async root => {
-    const assembly = await root.systemPrompt.assemble()
-    expect(sdkText(assembly)).toContain('Only values emitted as program output enter the conversation.')
-    expect(sdkText(assembly)).not.toContain('the body of an async TypeScript function')
-  })
-})
+    try {
+      await fixture.await()
+      handle = await root.agents.create({
+        sessionId: SessionId('wsc-local-ptc-agent'),
+        agentOptions: selection,
+        meta: { cwd: process.cwd() },
+        setup: async agentCtx => { await agentCtx.plugin(ptc, ptc.Config({})).await() },
+      })
+      const message = llm.createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Find and call the fixture tool.' }] })
+      handle.agent.followup(message)
+      await handle.agent.whenIdle()
+      expect(requests).toHaveLength(3)
+      const [initial, discovered, result] = requests
+      expect(initial!.request.tools?.map(tool => tool.name)).toEqual(['run_code'])
+      expect(sdkNames(initial!.promptAtDispatch)).toEqual(expect.arrayContaining(['tool_describe', 'tool_search']))
+      expect(sdkNames(initial!.promptAtDispatch)).not.toContain(target)
+      expect(sdkNames(initial!.promptAtDispatch)).not.toContain(bystander)
+      expect(JSON.stringify(initial!.request.messages)).toContain(target)
+      expect(sdkNames(discovered!.promptAtDispatch)).toContain(target)
+      expect(sdkNames(discovered!.promptAtDispatch)).not.toContain(bystander)
+      expect(systemText(initial!.request)).toBe(initial!.promptAtDispatch)
+      expect(JSON.stringify(result!.request.messages)).toContain('fixture outcome')
+      expect(guardObserved).toEqual([target])
+      expect(runTarget).toHaveBeenCalledTimes(1)
+      expect(network).not.toHaveBeenCalled()
+    } finally {
+      try { await handle?.dispose() } finally { await fixture.dispose() }
+    }
+  } finally {
+    try {
+      for (const fiber of fibers.reverse()) await fiber.dispose()
+    } finally {
+      resolve.mockRestore()
+      network.mockRestore()
+    }
+  }
+}, 15_000)

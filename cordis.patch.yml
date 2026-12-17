@@ -1,10 +1,11 @@
-# Standalone WSC slims strict PTC sessions without changing Native tool tables.
+# Standalone WSC applies Agent-scope on-demand tool restrictions for Native and strict PTC Agents.
 - insert:
     - id: dsh-wsc
       name: 'dsh-wsc'
       config:
         enabled: on
         strictPtcOnDemand: auto
+        nativeOnDemand: true
         thresholdPct: 5
         listingMaxTokens: 4000
         contextWindow: 128000

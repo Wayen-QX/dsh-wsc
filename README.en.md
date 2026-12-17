@@ -6,12 +6,12 @@
 
 [**English**](./README.en.md) · [**中文**](./README.md)
 
-[![DSH 0.2.2-rc.5](https://img.shields.io/badge/DSH-0.2.2--rc.5-2f6feb)](https://github.com/deepseek-ai/deepseek-harness)
-[![Node.js >= 24.9](https://img.shields.io/badge/Node.js-%3E%3D24.9-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org)
+[![DSH 0.3.0-rc.1–rc.3](https://img.shields.io/badge/DSH-0.3.0--rc.1--rc.3-2f6feb)](https://github.com/deepseek-ai/deepseek-harness)
+[![Node.js ^24.22.3 || >=26.13.1](https://img.shields.io/badge/Node.js-%5E24.22.3%20%7C%7C%20%3E%3D26.13.1-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org)
 [![TypeScript 5.9](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-An independent bundle plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH). It discloses tools on demand in PTC Sessions, gives each workspace its own tool policy and new-Session defaults, and manages Skills from user, workspace, preset, and plugin sources in a Web panel.
+An independent bundle plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH). It discloses tools on demand in Native and PTC Sessions, gives each workspace its own tool policy and new-Session defaults, and manages Skills from user, workspace, preset, and plugin sources in a Web panel.
 
 </div>
 
@@ -23,7 +23,7 @@ More tools make first-request tool declarations longer; more projects make per-p
 
 | Goal | How it works |
 | --- | --- |
-| Shrink first-request tool declarations in PTC Sessions | The first request declares only `tool_search`, `tool_describe`, and a tool manifest; matched business tools expand on later safe steps. |
+| Shrink first-request tool declarations in Native and PTC Sessions | By default an Agent-scope restriction hides deferred business tools; the first request keeps entry, resident, and warm tools plus the manifest, and matched business tools expand on later safe steps. |
 | Give each project its own tool policy | Tools are grouped by source block with block-level on-demand/resident switches; policy inherits along canonical directory prefixes and shows the effective layer. |
 | Prepare consistent defaults for new Sessions | Set model, reasoning effort, agent preset, and permission mode at the Profile or workspace layer. |
 | Manage Skills in one place | Browse user, every registered workspace, system built-in, preset, and plugin Skills; view or edit files, import/export, tag, disable, or copy them. |
@@ -31,12 +31,19 @@ More tools make first-request tool declarations longer; more projects make per-p
 
 ## Install and try it
 
-Requires Node.js 24.9.0 or newer and DSH `0.2.2-rc.5`. The package is marked `private` and is not published to npm; use a release package or build from source. Replace `<profile>` with the actual profile name.
+Requires Node.js `^24.22.3 || >=26.13.1` (24.22.3 recommended) and DSH `>=0.3.0-rc.1 <=0.3.0-rc.3` (0.3.0-rc.1 through rc.3); only this 0.3 prerelease Host line is declared. The package is marked `private` and is not published to npm. The next version is planned as package version `0.2.0` / tag `v0.2.0`; no tag or release has been created yet, so build from source for now. Replace `<profile>` with the actual profile name.
 
-Once you have this version's package `dsh-wsc-0.1.0.tgz`, run from its directory:
+| Version | DSH | Node.js | Status |
+| --- | --- | --- | --- |
+| v0.2.0 | `>=0.3.0-rc.1 <=0.3.0-rc.3` | `^24.22.3 || >=26.13.1` | tag `v0.2.0` planned (not created); build from source |
+| v0.1.0 | `0.2.2-rc.5` | `>=24.9` | rollback release |
+
+`v0.1.0` remains the last rollback release for DSH `0.2.2-rc.5`. Installing a DSH 0.3 Profile, real credentials, and live acceptance require separate authorization and have not been performed for this version.
+
+Once you have this version's package `dsh-wsc-0.2.0.tgz`, run from its directory:
 
 ```sh
-dsh plugin --profile <profile> add ./dsh-wsc-0.1.0.tgz
+dsh plugin --profile <profile> add ./dsh-wsc-0.2.0.tgz
 ```
 
 Or build and pack from source:
@@ -45,33 +52,27 @@ Or build and pack from source:
 npm ci
 npm run build
 npm pack
-dsh plugin --profile <profile> add ./dsh-wsc-0.1.0.tgz
+dsh plugin --profile <profile> add ./dsh-wsc-0.2.0.tgz
 ```
 
 Restart the DSH Web service and refresh the page.
 
-1. Choose the **PTC** agent preset when you create a Web Session.
+1. Choose the **Native** or **PTC** agent preset you need when you create a Web Session; strict PTC on-demand exposure is controlled by `strictPtcOnDemand`.
 2. Open **Settings → Workspace control**, or right-click a workspace in the sidebar and choose **Workspace control…**.
 3. Use **General / Tools / Skills / Diagnostics** to view defaults, tool policy, and Skills.
 4. Click the status line in the composer to expand a short list of resident tools for the current Profile; the gear and **Resident tools** heading in the popover open Workspace control for the current workspace.
 
 You do not need to install `dsh-tool-search` separately. When an existing search bridge is detected, WSC keeps that path and only provides the panel and policy store.
 
-## On-demand exposure applies to the PTC preset only
+## On-demand exposure and Host declarations
 
-Measured live (DSH 0.2.2-rc.5, `deepseek-flash`):
+This version supports DSH `>=0.3.0-rc.1 <=0.3.0-rc.3` (0.3.0-rc.1 through rc.3). Native and strict PTC Sessions share a Host restriction on the Agent scope: WSC reads the complete catalog before restricting and puts only inherited deferred business tools into `deny`; bridges, management tools, `skill`, `run_code`, core, workspace-resident, preload, and warm tools stay visible. Tools registered directly in an Agent's own scope are not affected by that restriction, so they remain visible.
 
-| Session | First-request business tool declarations | First-request context |
-| --- | --- | --- |
-| PTC, on-demand | `tool_search` / `tool_describe` + manifest only | 7,654 tokens |
-| PTC, full declarations | all business tools | 29,638 tokens |
-| Standard (Native), any WSC config | all business tools | 21,982 tokens (identical across four configs) |
+Native enables on-demand hiding by default and can be disabled with the static `nativeOnDemand: false` setting (`enabled: off` disables on-demand display for both Native and PTC); strict PTC remains controlled by `strictPtcOnDemand`. Catalog-size gates, manifest budgets, and the forcing semantics of `enabled: on` are unchanged.
 
-Numbers vary with the model, preset, and installed tools; this was one measurement. PTC's own `run_code` transport stays in the Host tool table and is not counted as a business tool.
+The Host generates the actual declarations, `tools:sdk`, and tool-update projection; WSC does not render the SDK, fabricate `tool-addition`/`tool-removal`, or provide a generic `tool_call` bridge. A successful search or describe only adds the tool to the current Session's bounded warm set (limited by `maxWarmTools`), which takes effect on the next safe step; the current step whose `ToolStep` was already captured stays unchanged. Tool calls still go through Host approvals, guards, and session events; on-demand display is not permission control.
 
-The cause is a Host seam: `system-prompt/assemble` receives an assembly without `tools`, and the Host reattaches provider tool declarations after that hook, so WSC's Native tool rewrite is discarded. **Standard (Native) Sessions cannot reduce tool exposure in this version**; choose the PTC preset when declaration tokens matter.
-
-At cold start the PTC SDK declares only `tool_search`, `tool_describe`, and a budgeted manifest. A tool found by search or describe enters the current Session's warm set (bounded by `maxWarmTools`) and expands on the next safe step. Tool calls still go through Host approvals, guards, and session events; on-demand display is not access control.
+Offline verification used the real Native/PTC registries, `ToolStep`, `ToolsService`, Session services, and Agent Loop fixture on DSH `0.3.0-rc.1`, `0.3.0-rc.2`, and `0.3.0-rc.3`. It verified that the restriction shrinks Host-generated declarations/SDK and that warmed tools appear on the next safe step. Installing a real DSH 0.3 Profile and live acceptance have not been performed yet.
 
 ## Workspace control
 
@@ -196,8 +197,9 @@ The user path follows `DSH_HOME` (default `~/.dsh`). The file is written by `dsh
 
 ## Running and maintenance
 
-- The target versions are DSH `0.2.2-rc.5` and Node.js `24.9+`. Changes to plugin code or `lib/` require a Web service restart; DSH hot-reloads Profile config.
-- Standard (Native) Sessions do not reduce tool declarations. On-demand exposure relies on the current PTC / `system-prompt/assemble` seam; re-verify after upgrading DSH.
+- The target versions are DSH `>=0.3.0-rc.1 <=0.3.0-rc.3` and Node.js `^24.22.3 || >=26.13.1` (24.22.3 recommended). Changes to plugin code or `lib/` require a Web service restart; DSH hot-reloads Profile config.
+- Native enables on-demand hiding by default and can be disabled with the static `nativeOnDemand: false` setting; strict PTC follows `strictPtcOnDemand`. Live acceptance on a real DSH 0.3 Profile requires separate authorization.
+- Release plan: package version `0.2.0` / tag `v0.2.0` (not created yet); `v0.1.0` remains the DSH `0.2.2-rc.5` rollback version.
 - On-demand/resident is not plugin disable, permission grant, or MCP server toggle. Workspace defaults apply only to new root Sessions; model and reasoning effort do not change Sessions with recorded requests.
 - The Skills page has no runtime per-workspace hiding; file changes depend on the Host directory rebuild.
 - Back up the DSH Profile `cordis.patch.yml`, `~/.dsh/storages/dsh_wsc_config.json`, runtime `dsh-wsc.json`, and Skill directories to retain tool policy, session defaults, tags, and Skill changes.

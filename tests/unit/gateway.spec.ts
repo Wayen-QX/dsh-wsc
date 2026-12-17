@@ -24,6 +24,7 @@ function fixture(
     permissionMode?: string
     agentPreset?: string
   },
+  refresh?: () => Promise<void>,
 ) {
   const store = new WorkspaceConfigStore(createMemoryWorkspaceConfigDomain())
   const save = vi.spyOn(store, 'saveProfile')
@@ -33,6 +34,7 @@ function fixture(
     ...(sessionState ? { sessionState } : {}),
     ...(workspaces ? { workspaces } : {}),
     ...(hostDefaults ? { hostDefaults } : {}),
+    ...(refresh ? { refresh } : {}),
   })
   const call = (payload: unknown) => gateway.handleRequest(new Request('http://localhost/api/dsh-wsc', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
@@ -359,6 +361,15 @@ describe('Workspace Control Host RPC', () => {
     const response = await call({ method: 'snapshot', sessionId: 'known' })
     expect(response.status).toBe(503)
     expect(await response.json()).toEqual({ ok: false, code: 'session-state-unavailable' })
+  })
+
+  it('re-evaluates Agent restrictions after a successful policy write', async () => {
+    const refresh = vi.fn(async () => undefined)
+    const { call } = fixture(true, [row(fixtureTool)], undefined, undefined, undefined, refresh)
+    expect((await call(write)).status).toBe(200)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect((await call({ ...write, revision: 1 })).status).toBe(200)
+    expect(refresh).toHaveBeenCalledTimes(1)
   })
 
   it('does not fabricate a default snapshot when durable storage is unavailable', async () => {

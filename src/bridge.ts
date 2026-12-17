@@ -9,12 +9,10 @@ export const BRIDGE_NAMES = ['tool_search', 'tool_describe'] as const
 
 /** Services the bridge tools need; implemented by the engine. */
 export interface BridgeDeps {
-  /** Search over the deferred catalog (rerank with keyword fallback). */
-  search(query: string, limit: number | undefined, agent: ToolRunContext['agent'], toolSet?: ToolRunContext['toolSet']): Promise<SearchOutcome>
-  /** Full schema of one tool admitted in the current step, or undefined. */
-  describe(name: string, agent: ToolRunContext['agent'], toolSet?: ToolRunContext['toolSet']): { name: string; description: string } | undefined
-  /** Inject tools into the session's visible set for subsequent turns. */
-  warm(names: readonly string[], agent: ToolRunContext['agent']): void
+  /** Search over the deferred catalog (rerank with keyword fallback) and warm matches. */
+  search(query: string, limit: number | undefined, agent: ToolRunContext['agent']): Promise<SearchOutcome>
+  /** Full schema of one catalog tool, warming it for the next safe step. */
+  describe(name: string, agent: ToolRunContext['agent']): Promise<{ name: string; description: string } | undefined>
 }
 
 function textRender(_args: unknown, value: unknown): { type: 'text'; text: string }[] {
@@ -43,8 +41,7 @@ export function registerBridgeTools(ctx: Context, deps: BridgeDeps): () => void 
       async execute(args: unknown, exec: ToolRunContext): Promise<string> {
         try {
           const { query, limit } = args as { query: string; limit?: number }
-          const outcome = await deps.search(query, limit, exec.agent, exec.toolSet)
-          deps.warm(outcome.matches.map(match => match.name), exec.agent)
+          const outcome = await deps.search(query, limit, exec.agent)
           const payload: Record<string, unknown> = { matches: outcome.matches, mode: outcome.mode }
           if (outcome.hint !== undefined) payload.hint = outcome.hint
           return JSON.stringify(payload)
@@ -63,9 +60,8 @@ export function registerBridgeTools(ctx: Context, deps: BridgeDeps): () => void 
       async execute(args: unknown, exec: ToolRunContext): Promise<string> {
         try {
           const { name } = args as { name: string }
-          const schema = deps.describe(name, exec.agent, exec.toolSet)
+          const schema = await deps.describe(name, exec.agent)
           if (schema === undefined) return JSON.stringify({ error: 'unknown tool' })
-          deps.warm([name], exec.agent)
           return JSON.stringify(schema)
         } catch (error) {
           return JSON.stringify({ error: safeErrorMessage(error, 'tool-describe-failed'), code: safeDiagnostic(error, 'tool-describe-failed').code })

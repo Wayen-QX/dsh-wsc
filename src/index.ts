@@ -1,15 +1,15 @@
 /**
  * dsh-wsc: DSH Workspace Control with on-demand tool exposure.
  *
- * When the model-visible tool catalog is large, the `system-prompt/assemble`
- * waterfall replaces the visible tool schemas with the search and describe
- * bridge tools plus a tiered grouped manifest; long-tail tools are discovered
- * through a configured rerank model and invoked by their real name on the next
- * safe step, so approvals, guards, and session events stay on the Host path.
- * Core tools stay
- * eager. Tool groups, the rerank matcher, and optional preload live in a
- * runtime config file (`~/.dsh/dsh-wsc.json` or
- * `<workspace>/.dsh/dsh-wsc.json`) that the bundled
+ * For a strict PTC Agent the model-visible tool surface is narrowed on the
+ * Agent's own scope through host restrictions; the host generates the
+ * declarations and `tools:sdk`. WSC appends a tiered grouped manifest as a
+ * runtime context, and long-tail tools are discovered through a configured
+ * rerank model and invoked by their real name on the next safe step, so
+ * approvals, guards, and session events stay on the Host path. Native Agents
+ * keep the host's complete declarations in this change. Tool groups, the
+ * rerank matcher, and optional preload live in a runtime config file
+ * (`~/.dsh/dsh-wsc.json` or `<workspace>/.dsh/dsh-wsc.json`) that the bundled
  * `dsh-wsc-setup` skill writes after conversational setup.
  * @module dsh-wsc
  */
@@ -25,10 +25,12 @@ import { installSessionCreateGuard } from './new-conversation-preset.ts'
 import { DshWscGateway } from './gateway.ts'
 import { unionToolCatalog } from './catalog.ts'
 import { installSourceAttribution } from './source-attribution.ts'
-import { readWscSessionState } from './session-state.ts'
+import { readSkillSessionContext, readWscSessionState, type SessionObservationQuery } from './session-state.ts'
+import { installToolRootCapture } from './roots.ts'
 import { resolveAgentsHome, resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import type { AgentPresetsLike, LiveAgentLike, SkillRegistryLike, SkillSessionContext } from './skill-inventory.ts'
 import type { ToolSearchConfig } from './types.ts'
+import { isSupportedNodeVersion, SUPPORTED_DSH_RANGE, SUPPORTED_NODE_RANGE } from './host-compatibility.ts'
 
 export const name = 'dsh-wsc'
 export const inject = ['tools', 'skills']
@@ -36,16 +38,18 @@ export const inject = ['tools', 'skills']
 export const Config = ToolSearchConfigSchema
 
 /**
- * Apply the plugin: register the assemble waterfall transform, the search and
- * describe tools, the setup/management tools, and the onboarding skill.
+ * Apply the plugin: register Agent restrictions, the search and describe
+ * tools, the setup/management tools, and the onboarding skill.
  * @param ctx - the plugin context.
  * @param config - validated static tuning from cordis.yml.
- * @returns the engine instance (usable by the runtime and tests).
  */
-export function apply(ctx: Context, config: ToolSearchConfig): ToolSearchEngine {
-  const tools = ctx.tools as unknown as { schemas?: unknown, definitions?: unknown }
-  if (typeof tools.schemas !== 'function' || typeof tools.definitions !== 'function') {
-    throw new Error('dsh-wsc: this release requires the DSH 0.2.2-rc.5 tool catalog API (schemas and definitions); install the dsh-wsc release that matches this DSH version')
+export async function apply(ctx: Context, config: ToolSearchConfig): Promise<void> {
+  if (!isSupportedNodeVersion(process.version)) {
+    throw new Error(`dsh-wsc: this release requires Node.js ${SUPPORTED_NODE_RANGE}`)
+  }
+  const tools = ctx.tools as unknown as { getAll?: unknown }
+  if (typeof tools.getAll !== 'function') {
+    throw new Error(`dsh-wsc: this release requires the DSH 0.3 tool registry API (getAll); install a dsh-wsc release compatible with DSH ${SUPPORTED_DSH_RANGE}`)
   }
   const existingSearchBridge = BRIDGE_NAMES.some(name => ctx.tools.get(name) !== undefined)
   if (config.strictPtcOnDemand === true && existingSearchBridge) {
@@ -83,8 +87,16 @@ export function apply(ctx: Context, config: ToolSearchConfig): ToolSearchEngine 
   }
   const attribution = installSourceAttribution(ctx, config.sourceAttribution !== 'off')
   ctx.effect(() => () => attribution.dispose(), 'dsh-wsc.source-attribution')
-  if (config.sourceAttribution !== 'off' && attribution.count() === 0 && ctx.tools.definitions().length > 0) {
-    ctx.logger.warn('dsh-wsc: no tool source was observed before this activation; restart `dsh web` to restore verified attribution')
+  if (config.sourceAttribution !== 'off' && attribution.count() === 0) {
+    let hasTools = false
+    try {
+      hasTools = ctx.tools.getAll().length > 0
+    } catch {
+      hasTools = false
+    }
+    if (hasTools) {
+      ctx.logger.warn('dsh-wsc: no tool source was observed before this activation; restart `dsh web` to restore verified attribution')
+    }
   }
   const sourceOf = (toolName: string) => attribution.sourceOf(toolName)
   const liveAgentScopes = () => {
@@ -95,7 +107,10 @@ export function apply(ctx: Context, config: ToolSearchConfig): ToolSearchEngine 
       return []
     }
   }
-  const engine = new ToolSearchEngine(ctx, config, store, workspacePolicy, sourceOf)
+  const roots = installToolRootCapture(ctx)
+  ctx.effect(() => () => roots.dispose(), 'dsh-wsc.tool-root-capture')
+  const engine = new ToolSearchEngine(ctx, config, store, workspacePolicy, sourceOf, scope => roots.rootFor(scope))
+  ctx.effect(() => () => engine.dispose(), 'dsh-wsc.agent-restrictions')
   const hostDefaultPreset = (): string | undefined => {
     const presets = services.get('agentPresets') as { defaultId?: unknown } | undefined
     return typeof presets?.defaultId === 'string' && presets.defaultId !== '' ? presets.defaultId : undefined
@@ -123,7 +138,16 @@ export function apply(ctx: Context, config: ToolSearchConfig): ToolSearchEngine 
   // otherwise reach the Host's first-turn lock before the preset settles.
   ctx.effect(() => ctx.on('agent/created', ({ agent, source }) => applyDefaultsForAgent(agent, source)
     .catch(error => ctx.logger.warn(`dsh-wsc: workspace session defaults listener failed: ${String(error)}`))
-    .then(() => undefined)), 'dsh-wsc.workspace-session-defaults-listener')
+    .then(() => undefined), { global: true }), 'dsh-wsc.workspace-session-defaults-listener')
+  // Mount restrictions before an Agent's first model step; a failed mount keeps
+  // the host's complete declarations and logs the diagnostic.
+  ctx.effect(() => ctx.on('agent/created', async ({ agent }) => {
+    await engine.mountAgent(agent).catch(error => {
+      ctx.logger.warn(`dsh-wsc: could not mount Agent tool restrictions: ${error instanceof Error ? error.message : String(error)}`)
+    })
+  }, { global: true }), 'dsh-wsc.agent-created-listener')
+  ctx.effect(() => ctx.on('agent/disposed', ({ agent }) => engine.unmountAgent(agent), { global: true }), 'dsh-wsc.agent-disposed-listener')
+  ctx.effect(() => ctx.on('tools/change', () => engine.handleToolsChange()), 'dsh-wsc.tools-change-listener')
   ctx.inject(['sessionController'], sessionCtx => {
     const guard = installSessionCreateGuard(sessionCtx.get('sessionController'), {
       afterCreate: async (request, result) => {
@@ -152,9 +176,11 @@ export function apply(ctx: Context, config: ToolSearchConfig): ToolSearchEngine 
     }
     sessionCtx.effect(() => () => guard.dispose(), 'dsh-wsc.new-conversation-preset-guard')
   })
-  ctx.plugin(DshWscGateway, {
-    catalog: () => unionToolCatalog(ctx.tools, liveAgentScopes(), sourceOf), store: getPolicyStore,
+  await ctx.plugin(DshWscGateway, {
+    catalog: () => unionToolCatalog(ctx.tools, liveAgentScopes(), sourceOf, scope => roots.rootFor(scope)),
+    store: getPolicyStore,
     sessionState: (sessionId: string, signal: AbortSignal) => readWscSessionState(services, agent => engine.warmNamesFor(agent), sessionId, signal),
+    refresh: () => engine.refreshAgentsFromConfig(),
     hostDefaults: () => {
       const defaults = services.get('agentDefaultModel') as {
         currentSelection?: () => { provider?: unknown, model?: unknown, reasoningEffort?: unknown }
@@ -196,23 +222,8 @@ export function apply(ctx: Context, config: ToolSearchConfig): ToolSearchEngine 
     agentPresets: () => services.get('agentPresets') as AgentPresetsLike | undefined,
     homeRoots: () => ({ dshHome: resolveDshHome(), agentsHome: resolveAgentsHome() }),
     hostDefaultPreset,
-    sessionContext: async (sessionId: string, signal: AbortSignal): Promise<SkillSessionContext | undefined> => {
-      const query = services.get('sessionQuery') as {
-        inspectSession?: <T>(id: unknown, read: (session: {
-          header: { cwd?: string; agentPreset?: string }
-        }) => T, signal?: AbortSignal) => Promise<T>
-      } | undefined
-      if (query?.inspectSession === undefined) return undefined
-      try {
-        return await query.inspectSession(sessionId, session => ({
-          ...(typeof session.header.cwd === 'string' ? { cwd: session.header.cwd } : {}),
-          ...(typeof session.header.agentPreset === 'string' ? { agentPreset: session.header.agentPreset } : {}),
-        }), signal)
-      } catch (error) {
-        if ((error as { code?: unknown })?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') return undefined
-        throw error
-      }
-    },
+    sessionContext: (sessionId: string, signal: AbortSignal): Promise<SkillSessionContext | undefined> =>
+      readSkillSessionContext(services.get('sessionQuery') as SessionObservationQuery | undefined, sessionId, signal),
   })
 
   // dsh-tool-search may already be mounted in a profile. Its global bridge
@@ -220,7 +231,7 @@ export function apply(ctx: Context, config: ToolSearchConfig): ToolSearchEngine 
   // and let the existing search plugin own the shared search surface.
   if (existingSearchBridge) {
     ctx.logger.warn('dsh-wsc: existing tool discovery bridge detected; using UI/config coexistence mode')
-    return engine
+    return
   }
 
   // Transform the settled assembly last so earlier listeners keep their turn;
@@ -228,16 +239,21 @@ export function apply(ctx: Context, config: ToolSearchConfig): ToolSearchEngine 
   ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
     const settled = await next()
     if (config.enabled === 'off') return settled
-    return engine.assemble(settled, context.scope, context.toolSet)
+    const scoped = context as typeof context & { agent?: Parameters<ToolSearchEngine['assemble']>[1] }
+    return engine.assemble(settled, scoped.agent)
   })
 
   const deps: BridgeDeps = {
-    search: (query, limit, agent, toolSet) => engine.search(query, limit, agent, toolSet),
-    describe: (name, agent, toolSet) => engine.describe(name, agent, toolSet),
-    warm: (names, agent) => engine.warmTools(agent, names),
+    search: (query, limit, agent) => engine.search(query, limit, agent),
+    describe: (name, agent) => engine.describe(name, agent),
   }
   registerBridgeTools(ctx, deps)
   registerManagementTools(ctx, engine)
   registerSetupSkill(ctx)
-  return engine
+
+  for (const agent of liveAgentScopes()) {
+    await engine.mountAgent(agent as Parameters<ToolSearchEngine['mountAgent']>[0]).catch(error => {
+      ctx.logger.warn(`dsh-wsc: could not mount existing Agent tool restrictions: ${error instanceof Error ? error.message : String(error)}`)
+    })
+  }
 }

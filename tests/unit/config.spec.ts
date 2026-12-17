@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { RUNTIME_FILE, RuntimeConfigStore, parseRuntimeFile, projectConfigPath, resolveDshHome, userConfigPath } from '../../src/config.ts'
+import { RUNTIME_FILE, RuntimeConfigStore, ToolSearchConfigSchema, parseRuntimeFile, projectConfigPath, resolveDshHome, userConfigPath } from '../../src/config.ts'
 import type { RuntimeFileConfig } from '../../src/types.ts'
 
 const realDshHome = process.env.DSH_HOME
@@ -200,5 +200,14 @@ describe('RuntimeConfigStore', () => {
     expect((await s.resolve('user', undefined)).config).toEqual({})
     await s.write('user', undefined, { core: ['a'] })
     expect((await s.resolve('user', undefined)).config.core).toEqual(['a'])
+  })
+})
+
+describe('nativeOnDemand static schema', () => {
+  it('defaults to true and accepts an explicit opt-out without changing other gates', () => {
+    expect(ToolSearchConfigSchema({} as never).nativeOnDemand).toBe(true)
+    expect(ToolSearchConfigSchema({ nativeOnDemand: false } as never).nativeOnDemand).toBe(false)
+    expect(ToolSearchConfigSchema({ enabled: 'off' } as never).enabled).toBe('off')
+    expect(ToolSearchConfigSchema({ strictPtcOnDemand: 'auto' } as never).strictPtcOnDemand).toBe('auto')
   })
 })
