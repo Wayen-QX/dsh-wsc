@@ -17,6 +17,8 @@ An independent bundle plugin for [DeepSeek Harness](https://github.com/deepseek-
 
 ---
 
+> **DSH 0.3 beta adaptation branch:** `feat/adapt-dsh-0-3-rc1-rc3` contains adaptation for DSH `0.3.0-rc.1` through `rc.3`; `main` still targets DSH `0.2.2-rc.5`.
+
 ## Why dsh-wsc
 
 More tools make first-request tool declarations longer; more projects make per-project rules harder to maintain; Skills scatter across user roots, workspaces, presets, and plugins. dsh-wsc handles these in one plugin and one Web panel.
