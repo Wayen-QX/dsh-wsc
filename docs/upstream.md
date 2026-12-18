@@ -35,7 +35,7 @@ The reference tests for configuration, groups, matcher, and disclosure were copi
 2. Runtime config path is `.dsh/dsh-wsc.json`.
 3. User-facing setup skill is named `dsh-wsc-setup`.
 4. Only `tool_search` and `tool_describe` are registered as eager bridge tools. The generic `tool_call` bridge is not carried into WSC because the approved design uses native direct calls and PTC SDK direct calls instead of the known incompatible generic bridge.
-5. `tool_search` and `tool_describe` warm the real tool into the Agent's next-step visible surface; the Host remains responsible for execution, approval, guards, conditions, and durable events.
+5. `tool_search` and `tool_describe` warm the real tool for later safe steps. In strict PTC the warm set does not rewrite `tools:sdk` or the manifest: the model uses the schema returned by `tool_describe` and invokes the admitted binding through `run_code`'s `tools.<name>`, avoiding stacked in-history system-prompt/context updates. The Host remains responsible for execution, approval, guards, conditions, and durable events.
 6. The PTC renderer path remains runtime-aware and is not replaced with a fixed function-body prompt.
 
 ## Not yet claimed

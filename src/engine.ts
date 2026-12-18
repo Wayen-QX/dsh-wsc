@@ -320,7 +320,12 @@ export class ToolSearchEngine {
     const resident = this.workspacePolicy === undefined
       ? []
       : await this.workspacePolicy.residentNames(agent as AgentWorkspaceLike, entries.map(entry => entry.name))
-    if (strict) return new Set<string>([...BRIDGE_NAMES, ...this.warmNamesFor(agent), ...resident])
+    // Strict PTC keeps a stable model-visible surface: warming a tool must not
+    // rewrite tools:sdk or the catalog manifest, because DSH projects changed
+    // system sections and runtime contexts in-history and would stack another
+    // full copy of them on every discovery. Discovered tools stay callable
+    // through their describe result on later safe steps.
+    if (strict) return new Set<string>([...BRIDGE_NAMES, ...resident])
     return new Set<string>([
       ...this.config.core,
       ...(runtime.core ?? []),

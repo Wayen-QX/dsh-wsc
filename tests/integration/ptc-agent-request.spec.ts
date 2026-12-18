@@ -197,8 +197,10 @@ it.skipIf(!install && !runNodePtc).each(runtimeCases)('delivers and executes on-
       expect(requests.map(entry => entry.request.tools?.map(tool => tool.name))).toEqual([['run_code'], ['run_code'], ['run_code']])
       expect(sdkNames(initial!.promptAtDispatch)).toEqual(['tool_describe', 'tool_search'])
       expect(JSON.stringify(initial!.request.messages)).toContain(target) // lightweight manifest, not a definition
-      expect(sdkNames(discovered!.promptAtDispatch)).toEqual([target, 'tool_describe', 'tool_search'])
+      expect(sdkNames(discovered!.promptAtDispatch)).toEqual(['tool_describe', 'tool_search'])
       expect(systemText(initial!.request)).toBe(initial!.promptAtDispatch)
+      expect(systemText(discovered!.request)).toBe(initial!.promptAtDispatch)
+      expect(systemText(result!.request)).toBe(initial!.promptAtDispatch)
       expect(JSON.stringify(result!.request.messages)).toContain(nodeRuntime ? `node-program:${programOutput}` : programOutput)
       expect(agent.session.requestHeader()?.tools?.map(tool => tool.name)).toEqual(['run_code'])
       expect(guardObserved).toEqual([target])

@@ -34,7 +34,7 @@ export function registerBridgeTools(ctx: Context, deps: BridgeDeps): () => void 
   const disposers = [
     registerWscTool(ctx, defineTool({
       name: 'tool_search',
-      description: 'Search the deferred tool catalog (tools hidden to save tokens) and return ranked matches. Matches are injected into the visible context for later turns. Ranking uses the configured rerank matcher with a keyword fallback.',
+      description: 'Search the deferred tool catalog (tools hidden to save tokens) and return ranked matches. Matches are warmed for later steps; call tool_describe to load a tool\'s full schema before invoking it. Ranking uses the configured rerank matcher with a keyword fallback.',
       parameters: {
         query: { type: 'string', required: true },
         limit: { type: 'integer' },
@@ -55,7 +55,7 @@ export function registerBridgeTools(ctx: Context, deps: BridgeDeps): () => void 
     })),
     registerWscTool(ctx, defineTool({
       name: 'tool_describe',
-      description: 'Load the full schema (parameters and description) of one deferred tool by name. The tool becomes visible in the context for later turns.',
+      description: 'Load the full schema (parameters and description) of one deferred tool by name. The tool becomes callable on later steps (in strict PTC, from inside run_code via tools.<name>).',
       parameters: {
         name: { type: 'string', required: true },
       },

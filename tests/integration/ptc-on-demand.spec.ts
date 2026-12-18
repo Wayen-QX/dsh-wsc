@@ -40,6 +40,7 @@ class FixtureRuntime extends PtcRuntime {
     const tools = spec.bindings.find(binding => binding.global === 'tools')?.functions
     try {
       if (spec.program === 'search-fixture') return { logs: [], value: await tools!.tool_search!({ query: target, limit: 1 }) }
+      if (spec.program === 'describe-fixture') return { logs: [], value: await tools!.tool_describe!({ name: target }) }
       if (spec.program === 'call-fixture') return { logs: [], value: await tools![target]!({}) }
       if (spec.program === 'search-unadmitted') return { logs: [], value: await tools!.tool_search!({ query: unadmitted, limit: 1 }) }
       if (spec.program === 'describe-unadmitted') return { logs: [], value: await tools!.tool_describe!({ name: unadmitted }) }
@@ -116,12 +117,13 @@ it('keeps only discovery declarations at cold start and uses the real guarded PT
     const initial = (await step()).assembly
     expect(initial.tools.map(tool => tool.name)).toEqual(['run_code'])
     const initialSdk = sdkText(initial)
+    const initialManifest = initial.contexts.find(context => context.name === MANIFEST_CONTEXT)?.text
     expect(initialSdk).toContain('tool_describe:')
     expect(initialSdk).toContain('tool_search:')
     for (const name of [target, bystander, 'todo_write', 'skill', 'tool_slimmer_catalog', 'tool_slimmer_update_config', 'tool_call']) {
       expect(initialSdk, name).not.toContain(`${name}:`)
     }
-    expect(initial.contexts.some(context => context.name === MANIFEST_CONTEXT && context.text.includes(target))).toBe(true)
+    expect(initialManifest).toContain(target)
     expect(root.tools.get('tool_call')).toBeUndefined()
     expect(JSON.stringify(initial)).not.toContain(unadmitted)
     const hiddenSearch = (await step('search-unadmitted')).result
@@ -130,7 +132,10 @@ it('keeps only discovery declarations at cold start and uses the real guarded PT
     const hiddenDescribe = (await step('describe-unadmitted')).result
     expect(hiddenDescribe).toMatchObject({ isError: false })
     expect(JSON.stringify(hiddenDescribe)).toContain(`unknown tool`)
-    expect((await step('search-fixture')).result).toMatchObject({ isError: false })
+    const searched = await step('search-fixture')
+    expect(searched.result).toMatchObject({ isError: false })
+    const described = await step('describe-fixture')
+    expect(described.result).toMatchObject({ isError: false })
 
     let deny = true
     const observed: string[] = []
@@ -141,9 +146,16 @@ it('keeps only discovery declarations at cold start and uses the real guarded PT
     })
     const blocked = await step('call-fixture')
     expect(blocked.assembly.tools.map(tool => tool.name)).toEqual(['run_code'])
-    expect(sdkText(blocked.assembly)).toContain(`${target}:`)
+    // Warm discovery must not rewrite tools:sdk or the manifest: DSH appends
+    // changed system sections and runtime contexts into history, so repeated
+    // warm would stack them. The model uses the describe result and calls the
+    // admitted binding directly from run_code.
+    expect(sdkText(blocked.assembly)).toBe(initialSdk)
+    expect(sdkText(blocked.assembly)).not.toContain(`${target}:`)
     expect(sdkText(blocked.assembly)).not.toContain(`${bystander}:`)
-    expect(sdkText(initial)).toBe(initialSdk)
+    expect(blocked.assembly.contexts.find(context => context.name === MANIFEST_CONTEXT)?.text).toBe(initialManifest)
+    expect(described.result).toMatchObject({ isError: false })
+    expect(JSON.stringify(described.result)).toContain(target)
     expect(blocked.result).toMatchObject({ isError: true })
     expect(observed).toEqual([target])
     expect(invokeTool).not.toHaveBeenCalled()

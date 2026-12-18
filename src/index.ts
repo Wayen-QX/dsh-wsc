@@ -22,6 +22,7 @@ import { registerManagementTools, registerSetupSkill } from './setup.ts'
 import { openWorkspaceConfigStore, StoredWorkspacePolicyProvider, type AgentWorkspaceLike, type StorageDomainLike, type WorkspaceConfigStore, type WorkspaceRegistryLike } from './config-store.ts'
 import { applyNewConversationPreset, applyWorkspaceSessionDefaults, type SessionDefaultAgent, type SessionDefaultPermission, type SessionDefaultPreset } from './session-defaults.ts'
 import { installSessionCreateGuard } from './new-conversation-preset.ts'
+import { installSessionModelSelectionGuard } from './session-model-selection.ts'
 import { DshWscGateway } from './gateway.ts'
 import { unionToolCatalog } from './catalog.ts'
 import { installSourceAttribution } from './source-attribution.ts'
@@ -151,6 +152,19 @@ export function apply(ctx: Context, config: ToolSearchConfig): ToolSearchEngine 
       return
     }
     sessionCtx.effect(() => () => guard.dispose(), 'dsh-wsc.new-conversation-preset-guard')
+  })
+  // A model pick inside one conversation overrides only that Session; saved
+  // Profile defaults stay editable from the dedicated configuration surface.
+  ctx.inject(['sessionController', 'agentDefaultModel'], modelCtx => {
+    const guard = installSessionModelSelectionGuard(
+      modelCtx.get('sessionController'),
+      modelCtx.get('agentDefaultModel'),
+    )
+    if (!guard.installed) {
+      ctx.logger.warn(`dsh-wsc: session-local model selection guard is unavailable: ${guard.reason}`)
+      return
+    }
+    modelCtx.effect(() => () => guard.dispose(), 'dsh-wsc.session-model-selection-guard')
   })
   ctx.plugin(DshWscGateway, {
     catalog: () => unionToolCatalog(ctx.tools, liveAgentScopes(), sourceOf), store: getPolicyStore,

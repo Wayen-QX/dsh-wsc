@@ -21,7 +21,7 @@ export const SDK_SECTION = 'tools:sdk'
  * this scope rejects.
  */
 export const PTC_MANIFEST_HEADER =
-  'Deferred tool catalog — these tools are NOT declared in the generated SDK. Inside run_code, call `await tools.tool_search({ query })` to rank them and `await tools.tool_describe({ name })` to load a schema, then invoke one with `await tools.<name>({ ... })`. A searched, described, or called tool is declared in your SDK for later turns.'
+  'Deferred tool catalog — these tools are NOT declared in the generated SDK. Inside run_code, call `await tools.tool_search({ query })` to rank them and `await tools.tool_describe({ name })` to load a tool\'s full schema. A searched or described tool can then be invoked with `await tools.<name>({ ... })` on a later step without being added to the SDK or system prompt.'
 
 /** One entry of the declaration list the PTC generators consume. */
 export type SdkSchema = ToolSchema & { readonly output: unknown }

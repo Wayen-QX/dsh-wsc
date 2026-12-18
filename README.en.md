@@ -25,7 +25,7 @@ More tools make first-request tool declarations longer; more projects make per-p
 
 | Goal | How it works |
 | --- | --- |
-| Shrink first-request tool declarations in PTC Sessions | The first request declares only `tool_search`, `tool_describe`, and a tool manifest; matched business tools expand on later safe steps. |
+| Shrink first-request tool declarations in PTC Sessions | The first request declares only `tool_search`, `tool_describe`, and a tool manifest; discovered business tools are called on later steps using the schema returned by `tool_describe`, without rewriting the system prompt again. |
 | Give each project its own tool policy | Tools are grouped by source block with block-level on-demand/resident switches; policy inherits along canonical directory prefixes and shows the effective layer. |
 | Prepare consistent defaults for new Sessions | Set model, reasoning effort, agent preset, and permission mode at the Profile or workspace layer. |
 | Manage Skills in one place | Browse user, every registered workspace, system built-in, preset, and plugin Skills; view or edit files, import/export, tag, disable, or copy them. |
@@ -73,7 +73,7 @@ Numbers vary with the model, preset, and installed tools; this was one measureme
 
 The cause is a Host seam: `system-prompt/assemble` receives an assembly without `tools`, and the Host reattaches provider tool declarations after that hook, so WSC's Native tool rewrite is discarded. **Standard (Native) Sessions cannot reduce tool exposure in this version**; choose the PTC preset when declaration tokens matter.
 
-At cold start the PTC SDK declares only `tool_search`, `tool_describe`, and a budgeted manifest. A tool found by search or describe enters the current Session's warm set (bounded by `maxWarmTools`) and expands on the next safe step. Tool calls still go through Host approvals, guards, and session events; on-demand display is not access control.
+At cold start the PTC SDK declares only `tool_search`, `tool_describe`, and a budgeted manifest. A tool found by search or describe enters the current Session's warm set (bounded by `maxWarmTools`) but does not rewrite `tools:sdk` or the tool manifest again: DSH appends changed system prompts and runtime contexts to the Session history, so repeated declarations would stack context. The model uses the full schema returned by `tool_describe` and calls a discovered tool through `run_code`'s `tools.<name>` on later safe steps. Tool calls still go through Host approvals, guards, and session events; on-demand display is not access control.
 
 ## Workspace control
 
@@ -98,7 +98,7 @@ Set model, reasoning effort, agent preset, and permission mode in Host defaults 
 | --- | --- |
 | Agent preset | May be changed in the current conversation without changing defaults; new conversations (including blank-Session reuse) start from the workspace preset |
 | Permission mode | Only Sessions created afterwards |
-| Model, reasoning effort | At the next request for Sessions with no recorded model request; Sessions with a recorded request keep their settings |
+| Model, reasoning effort | Defaults apply at the next request for Sessions with no recorded model request; a manual change inside a conversation overrides only that Session and does not rewrite the saved Profile/workspace default |
 | Workspace defaults | Applied when a new root Session is created; Agent preset is reapplied for a new conversation (including blank-Session reuse); started and child Sessions are unchanged |
 
 Workspace model, reasoning effort, and permission defaults apply only when a new root Session is created; Profile-level model and reasoning defaults can apply to existing Sessions with no recorded model request.
@@ -200,7 +200,7 @@ The user path follows `DSH_HOME` (default `~/.dsh`). The file is written by `dsh
 
 - The target versions are DSH `0.2.2-rc.5` and Node.js `24.9+`. Changes to plugin code or `lib/` require a Web service restart; DSH hot-reloads Profile config.
 - Standard (Native) Sessions do not reduce tool declarations. On-demand exposure relies on the current PTC / `system-prompt/assemble` seam; re-verify after upgrading DSH.
-- On-demand/resident is not plugin disable, permission grant, or MCP server toggle. Workspace defaults apply only to new root Sessions; model and reasoning effort do not change Sessions with recorded requests.
+- On-demand/resident is not plugin disable, permission grant, or MCP server toggle. Workspace defaults apply only to new root Sessions; model and reasoning effort do not change Sessions with recorded requests; a manual model or reasoning-effort change inside a conversation overrides only that conversation, and saved Profile/workspace defaults are changed only from their configuration page.
 - The Skills page has no runtime per-workspace hiding; file changes depend on the Host directory rebuild.
 - Back up the DSH Profile `cordis.patch.yml`, `~/.dsh/storages/dsh_wsc_config.json`, runtime `dsh-wsc.json`, and Skill directories to retain tool policy, session defaults, tags, and Skill changes.
 - The package is `private` and not on npm. Run `npm run build` before packaging, and inspect the `npm pack --dry-run` file list.

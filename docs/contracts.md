@@ -72,6 +72,17 @@ Relevant methods:
 
 Implication: defaults must be applied only at the normal new-root-session boundary; restore, Fork, and child composition must retain Host behavior.
 
+### `sessionController` and `agentDefaultModel`
+
+Source: Host Inspect `Service.listService({ service: "sessionController" })` and `Service.listService({ service: "agentDefaultModel" })`.
+
+Relevant methods:
+
+- `sessionController.selectModel(request)` validates and records a Session-local model/reasoning selection.
+- `agentDefaultModel.saveSelection(selection)` persists the Profile default model selection.
+
+In DSH `0.2.2-rc.5` the session-controller calls `agentDefaultModel.saveSelection` after every Session model selection. WSC wraps `selectModel` with an `AsyncLocalStorage` marker and suppresses only the `saveSelection` call made inside that chain; direct settings-page saves continue to persist. WSC restores the original methods when disposed.
+
 ### `configEditor`
 
 Source: Host Inspect `Service.listService({ service: "configEditor" })`.
