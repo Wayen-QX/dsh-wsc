@@ -33,7 +33,21 @@
 
 ## 安装并试用
 
-需要 Node.js 24.9.0 或更高版本，以及 DSH `0.2.2-rc.5`。当前包标记为 `private`，没有发布到 npm；请使用发布包或从源码构建。把 `<profile>` 换成实际 profile 名称。
+需要 Node.js 24.9.0 或更高版本，以及 DSH `0.2.2-rc.5`。当前包标记为 `private`，没有发布到 npm；可以通过 Web 插件页从 GitHub 安装，也可以使用发布包或从源码构建。把 `<profile>` 换成实际 profile 名称。
+
+### 通过 Web 插件页从 GitHub 安装
+
+在 DSH 侧边栏打开 **插件**（Plugins）→ **添加插件** → **安装第三方插件**，填入 GitHub 仓库地址：
+
+```text
+https://github.com/Wayen-QX/dsh-wsc
+```
+
+点击安装，完成后按需选择 **立即启用**。仓库已包含构建好的 `lib/`，pnpm 直接按 Git 源安装，不需要本地构建；如果当前 DSH 未开启 HMR，按页面提示重启 Web 服务并刷新。该方式安装仓库默认分支，不会自动跟随更新；需要固定版本或离线安装时使用下面的发布包。也可以用命令行：
+
+```sh
+dsh plugin --profile <profile> add https://github.com/Wayen-QX/dsh-wsc
+```
 
 拿到本版本的发布包 `dsh-wsc-0.1.1.tgz` 后，在文件所在目录运行：
 

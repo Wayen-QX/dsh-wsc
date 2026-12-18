@@ -1,6 +1,9 @@
 node_modules/
-lib/
 coverage/
+# lib/ is committed so git-hosted and Web plugin-page installs work without
+# running a package build (pnpm blocks git-dependency build scripts unless
+# allowlisted). Regenerate locally with `npm run build` and commit changes.
+*.tsbuildinfo
 docs/verification/
 
 # Local environment, credentials, and editor state

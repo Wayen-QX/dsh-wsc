@@ -1,0 +1,1 @@
+{"version":3,"file":"skill-errors.js","sourceRoot":"","sources":["../src/skill-errors.ts"],"names":[],"mappings":"AAaA,uFAAuF;AACvF,MAAM,OAAO,UAAW,SAAQ,KAAK;IAExB;IACA;IAFX,YACW,IAAoB,EACpB,MAAc,EACvB,OAAgB;QAEhB,KAAK,CAAC,OAAO,IAAI,IAAI,CAAC,CAAA;QAJb,SAAI,GAAJ,IAAI,CAAgB;QACpB,WAAM,GAAN,MAAM,CAAQ;QAIvB,IAAI,CAAC,IAAI,GAAG,YAAY,CAAA;IAC1B,CAAC;CACF"}

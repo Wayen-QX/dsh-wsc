@@ -1,0 +1,1 @@
+{"version":3,"file":"ptc.d.ts","sourceRoot":"","sources":["../src/ptc.ts"],"names":[],"mappings":"AAAA;;;;;GAKG;AAEH,OAAO,KAAK,EAAE,kBAAkB,EAAE,MAAM,gCAAgC,CAAA;AAExE,oFAAoF;AACpF,eAAO,MAAM,kBAAkB,aAAa,CAAA;AAS5C;;;;;;;;GAQG;AACH,wBAAgB,iBAAiB,CAAC,QAAQ,EAAE,kBAAkB,GAAG,OAAO,CAEvE;AAED;;;;;;GAMG;AACH,wBAAgB,gBAAgB,CAAC,QAAQ,EAAE,kBAAkB,GAAG,SAAS,MAAM,EAAE,CAOhF"}

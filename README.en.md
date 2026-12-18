@@ -33,7 +33,21 @@ More tools make first-request tool declarations longer; more projects make per-p
 
 ## Install and try it
 
-Requires Node.js 24.9.0 or newer and DSH `0.2.2-rc.5`. The package is marked `private` and is not published to npm; use a release package or build from source. Replace `<profile>` with the actual profile name.
+Requires Node.js 24.9.0 or newer and DSH `0.2.2-rc.5`. The package is marked `private` and is not published to npm; install it from GitHub through the Web Plugins page, use a release package, or build from source. Replace `<profile>` with the actual profile name.
+
+### Install from GitHub through the Web Plugins page
+
+Open **Plugins** in the DSH sidebar, choose **Add plugin** → **Install a third-party plugin**, and enter the GitHub repository address:
+
+```text
+https://github.com/Wayen-QX/dsh-wsc
+```
+
+Install it, then choose **Enable now** when offered. The repository includes the built `lib/`, so pnpm installs it straight from Git without a local build. If the current DSH has no HMR, restart the Web service and refresh as prompted. This installs the repository's default branch and does not follow updates automatically; use the release package below for a fixed version or offline install. The CLI equivalent is:
+
+```sh
+dsh plugin --profile <profile> add https://github.com/Wayen-QX/dsh-wsc
+```
 
 Once you have this version's package `dsh-wsc-0.1.1.tgz`, run from its directory:
 
