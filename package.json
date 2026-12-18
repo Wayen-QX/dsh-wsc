@@ -1,6 +1,6 @@
 {
   "name": "dsh-wsc",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "DSH workspace control: PTC on-demand tool exposure, workspace defaults, and skill management",
   "author": "Wayen-QX",
   "repository": {

@@ -35,10 +35,10 @@ More tools make first-request tool declarations longer; more projects make per-p
 
 Requires Node.js 24.9.0 or newer and DSH `0.2.2-rc.5`. The package is marked `private` and is not published to npm; use a release package or build from source. Replace `<profile>` with the actual profile name.
 
-Once you have this version's package `dsh-wsc-0.1.0.tgz`, run from its directory:
+Once you have this version's package `dsh-wsc-0.1.1.tgz`, run from its directory:
 
 ```sh
-dsh plugin --profile <profile> add ./dsh-wsc-0.1.0.tgz
+dsh plugin --profile <profile> add ./dsh-wsc-0.1.1.tgz
 ```
 
 Or build and pack from source:
@@ -47,7 +47,7 @@ Or build and pack from source:
 npm ci
 npm run build
 npm pack
-dsh plugin --profile <profile> add ./dsh-wsc-0.1.0.tgz
+dsh plugin --profile <profile> add ./dsh-wsc-0.1.1.tgz
 ```
 
 Restart the DSH Web service and refresh the page.

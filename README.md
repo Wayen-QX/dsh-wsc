@@ -35,10 +35,10 @@
 
 需要 Node.js 24.9.0 或更高版本，以及 DSH `0.2.2-rc.5`。当前包标记为 `private`，没有发布到 npm；请使用发布包或从源码构建。把 `<profile>` 换成实际 profile 名称。
 
-拿到本版本的发布包 `dsh-wsc-0.1.0.tgz` 后，在文件所在目录运行：
+拿到本版本的发布包 `dsh-wsc-0.1.1.tgz` 后，在文件所在目录运行：
 
 ```sh
-dsh plugin --profile <profile> add ./dsh-wsc-0.1.0.tgz
+dsh plugin --profile <profile> add ./dsh-wsc-0.1.1.tgz
 ```
 
 也可以从源码构建并打包：
@@ -47,7 +47,7 @@ dsh plugin --profile <profile> add ./dsh-wsc-0.1.0.tgz
 npm ci
 npm run build
 npm pack
-dsh plugin --profile <profile> add ./dsh-wsc-0.1.0.tgz
+dsh plugin --profile <profile> add ./dsh-wsc-0.1.1.tgz
 ```
 
 重启 DSH 的 Web 服务并刷新页面。
