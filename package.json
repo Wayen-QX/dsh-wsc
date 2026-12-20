@@ -26,6 +26,7 @@
   "files": [
     "README.en.md",
     "README.md",
+    "CHANGELOG.md",
     "lib",
     "cordis.patch.yml",
     "locale/*.json",
