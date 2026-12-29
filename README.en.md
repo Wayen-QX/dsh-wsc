@@ -1,170 +1,233 @@
 <div align="center">
 
-# dsh-wsc
+# dsh-wsc · Workspace control plugin
 
-**DSH workspace control plugin**
+**Load tools on demand, set defaults per project, and manage Skills in one [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) panel.**
 
-[**English**](./README.en.md) · [**中文**](./README.md)
+[中文](./README.md) · [English](./README.en.md)
 
 [![DSH 0.2.2-rc.5](https://img.shields.io/badge/DSH-0.2.2--rc.5-2f6feb)](https://github.com/deepseek-ai/deepseek-harness)
 [![Node.js >= 24.9](https://img.shields.io/badge/Node.js-%3E%3D24.9-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org)
 [![TypeScript 5.9](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-An independent bundle plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH). It discloses tools on demand in PTC Sessions, gives each workspace its own tool policy and new-Session defaults, and manages Skills from user, workspace, preset, and plugin sources in a Web panel.
+[Quick start](#quick-start) · [How it works](#how-it-works) · [Workspace settings](#workspace-settings) · [Skills](#skills) · [Configuration and upgrades](#configuration-and-upgrades)
 
 </div>
 
----
+Installed dozens of MCP tools but only use a handful every day? Keep your favorites **resident** and leave the rest **on demand**. The model looks up parameters as needed, leaving more context for code and conversation.
 
-> **DSH 0.3 beta adaptation branch:** `feat/adapt-dsh-0-3-rc1-rc3` contains adaptation for DSH `0.3.0-rc.1` through `rc.3`; `main` still targets DSH `0.2.2-rc.5`.
+> **First-request context in PTC: 29,638 → 7,654 tokens, about 74% less.**
+> One historical comparison using the same model. Results depend on your tools and settings. [See the measurements](#how-it-works).
 
-## Why dsh-wsc
+| Tools · Choose what stays resident | Skills · See what's active in this workspace |
+| :---: | :---: |
+| [![Tools: read and grep are resident, while web_search is on demand](./docs/figures/tools-preview.png)](./docs/figures/tools-preview.png) | [![Skills: the user-installed uv Skill is active here, with options to view files, edit tags, or export](./docs/figures/skills-preview.png)](./docs/figures/skills-preview.png) |
+| `read` and `grep` stay resident. The model looks up `web_search` only when needed. | `uv` comes from the user directory. Its green badge means it's active in this project. |
 
-More tools make first-request tool declarations longer; more projects make per-project rules harder to maintain; Skills scatter across user roots, workspaces, presets, and plugins. dsh-wsc handles these in one plugin and one Web panel.
+- **Less repetition in long conversations:** Discovering a tool doesn't rewrite the system prompt or append another copy of the catalog.
+- **Less setup when switching projects:** Save the model, reasoning effort, agent preset, and permission mode per workspace. Subprojects override only what differs.
 
-| Goal | How it works |
-| --- | --- |
-| Shrink first-request tool declarations in PTC Sessions and keep the prompt stable | The first SDK declares only `tool_search`, `tool_describe`, and explicit residents, with a separate deferred listing; discovered business tools are called on later steps using the schema returned by `tool_describe`, without rewriting the system prompt or manifest again, so Session history does not accumulate repeated context. |
-| Give each project its own tool policy | Tools are grouped by source block with block-level on-demand/resident switches; policy inherits along canonical directory prefixes and shows the effective layer. |
-| Prepare consistent defaults for new Sessions | Set model, reasoning effort, agent preset, and permission mode at the Profile or workspace layer. |
-| Manage Skills in one place | Browse user, every registered workspace, system built-in, preset, and plugin Skills; view or edit files, import/export, tag, disable, or copy them. |
-| See tool sources, resident policy, and diagnostics | The Tools tab shows sources, effective layers, and resident state; the composer status line expands a short list of resident Profile tools, and Diagnostics reports tool conflicts. |
+**Compatibility:** `main` targets DSH `0.2.2-rc.5` and Node.js `24.9+`. **Only the PTC preset reduces tool declarations** on this DSH version. Standard (Native) sessions still send the full set. For DSH `0.3.0-rc.1` through `rc.3`, see the [0.3 branch](https://github.com/Wayen-QX/dsh-wsc/tree/feat/adapt-dsh-0-3-rc1-rc3).
 
-## Install and try it
+## Quick start
 
-Requires Node.js 24.9.0 or newer and DSH `0.2.2-rc.5`. The package is marked `private` and is not published to npm; install it from GitHub through the Web Plugins page, use a release package, or build from source. Replace `<profile>` with the actual profile name.
+1. In the DSH sidebar, open **Plugins → Add plugin → Install a third-party plugin**. Paste the URL below, install, and select **Enable now**.
 
-### Install from GitHub through the Web Plugins page
+   ```text
+   https://github.com/Wayen-QX/dsh-wsc
+   ```
 
-Open **Plugins** in the DSH sidebar, choose **Add plugin** → **Install a third-party plugin**, and enter the GitHub repository address:
+2. **Right-click a workspace → Workspace control…** and open **Tools**. Try setting `read`, `grep`, and `edit` to **Resident**. Leave occasional MCP tools **On demand** and save.
+3. Start a conversation with the **PTC** preset. Ask **“Use a tool to check my current working directory.”** Even if `working_directory` isn't resident, the model can look up its parameters and call it if the host allows it.
 
-```text
-https://github.com/Wayen-QX/dsh-wsc
-```
+Local keyword search works **without a search service or an extra API key**. You don't need to install `dsh-tool-search`. If a compatible search bridge is already registered, WSC provides the Web panel and policy storage without taking over discovery.
 
-Install it, then choose **Enable now** when offered. The repository includes the built `lib/`, so pnpm installs it straight from Git without a local build. If the current DSH has no HMR, restart the Web service and refresh as prompted. This installs the repository's default branch and does not follow updates automatically; use the release package below for a fixed version or offline install. The CLI equivalent is:
+<details>
+<summary>Other installation options: CLI, local package, or source</summary>
+
+The repository includes the built `lib/`. Installing from GitHub uses the default branch and doesn't track updates automatically. The package is `private` and isn't published to npm. Replace `web` below with your Profile name.
+
+**From GitHub:**
 
 ```sh
-dsh plugin --profile <profile> add https://github.com/Wayen-QX/dsh-wsc
+dsh plugin --profile web add https://github.com/Wayen-QX/dsh-wsc
 ```
 
-Once you have this version's package `dsh-wsc-0.1.1.tgz`, run from its directory:
+**From a release package:** Run this in the package directory, using the actual filename.
 
 ```sh
-dsh plugin --profile <profile> add ./dsh-wsc-0.1.1.tgz
+dsh plugin --profile web add ./dsh-wsc-0.1.1.tgz
 ```
 
-Or build and pack from source:
+**From source:** Run these commands in the repository root.
 
 ```sh
 npm ci
 npm run build
 npm pack
-dsh plugin --profile <profile> add ./dsh-wsc-0.1.1.tgz
+dsh plugin --profile web add ./dsh-wsc-0.1.1.tgz
 ```
 
-Restart the DSH Web service and refresh the page.
+</details>
 
-1. Choose the **PTC** agent preset when you create a Web Session.
-2. Open **Settings → Workspace control**, or right-click a workspace in the sidebar and choose **Workspace control…**.
-3. Use **General / Tools / Skills / Diagnostics** to view defaults, tool policy, and Skills.
-4. Click the status line in the composer to expand a short list of resident tools for the current Profile; the gear and **Resident tools** heading in the popover open Workspace control for the current workspace.
+If the panel doesn't appear after installation, follow the prompt to restart the DSH Web service and refresh your browser.
 
-You do not need to install `dsh-tool-search` separately. When an existing search bridge is detected, WSC keeps that path and only provides the panel and policy store.
+## How it works
 
-## On-demand exposure applies to the PTC preset only
+### How much context does it save?
 
-Historical live measurement, not validation of this change (DSH 0.2.2-rc.5, `deepseek-flash`):
+In a historical comparison on DSH `0.2.2-rc.5` with `deepseek-flash`, the on-demand PTC request used **21,984 fewer tokens** than the full PTC request.
 
-| Session | First-request business tool declarations | First-request context |
-| --- | --- | --- |
-| PTC, on-demand | `tool_search` / `tool_describe` + manifest only | 7,654 tokens |
-| PTC, full declarations | all business tools | 29,638 tokens |
-| Standard (Native), any WSC config | all business tools | 21,982 tokens (identical across four configs) |
+| Session | Tool information in the first request | First-request context |
+| --- | --- | ---: |
+| PTC · Full | Complete declarations for all tools | 29,638 tokens |
+| **PTC · On demand** | **Two discovery tools + a catalog** (no other resident tools in this run) | **7,654 tokens** |
+| Standard (Native) | Full host declarations, identical across four configurations | 21,982 tokens |
 
-Numbers vary with the model, preset, and installed tools; this was one measurement. PTC's own `run_code` transport stays in the Host tool table and is not counted as a business tool.
+These are **total first-request context sizes**, not catalog sizes or a promise of 74% lower costs per turn. This version of DSH attaches the Native tool table after prompt assembly, so WSC can't shrink it.
 
-The cause is a Host seam: `system-prompt/assemble` receives an assembly without `tools`, and the Host reattaches provider tool declarations after that hook, so WSC's Native tool rewrite is discarded. **Standard (Native) Sessions cannot reduce tool exposure in this version**; choose the PTC preset when declaration tokens matter.
+### Can the model still call an on-demand tool?
 
-At cold start the strict PTC SDK declares only admitted `tool_search`, `tool_describe`, and explicitly resident tools. The separate `dsh-wsc:catalog` lists deferred capabilities without parameters. For example:
+Yes. Here's how a working-directory lookup works in strict PTC:
+
+1. **Check the catalog.** The initial SDK declares only `tool_search`, `tool_describe`, and explicit resident tools. A separate catalog lists other tools without their full parameter schemas.
+2. **Look up the parameters.** If the model knows the name `working_directory`, it can go straight to `tool_describe`. Otherwise it can find the name with `tool_search` first.
+3. **Call the tool.** On a later step the model uses `tools.working_directory({})` inside `run_code`. The host still enforces admission, approvals, and execution guards.
+
+**Long conversations don't need another copy of the declarations after each lookup.** As long as the tool catalog and resident policy stay the same, discovery leaves the system prompt and catalog unchanged. Parameters and tool results can still appear in conversation history. If compaction removes a schema, the model can request it again.
+
+In a separate live `deepseek-flash` session, the initial SDK contained **7 resident tools and 2 discovery tools**, with **68 tools on demand**. The model looked up parameters, called a tool, and ran a search. Across three user messages, the session recorded **one system prompt and one runtime context containing the catalog**.
+
+<details>
+<summary>How did the catalog fit in 355 tokens instead of about 8,558?</summary>
+
+These estimates cover only the **catalog body** for the 68 tools above, excluding fixed discovery instructions. WSC sorts registered names case-sensitively and folds line breaks in descriptions without truncating or summarizing them. It tries a full listing first:
 
 ```text
 - git_status: Show repository status
 - mcp__maps__lookup: Find a place by name
 ```
 
-The listing sorts registered names case-sensitively and folds line breaks without truncating or summarizing descriptions. The estimated body budget is `min(thresholdPct / 100 × contextWindow, listingMaxTokens)`. It excludes fixed discovery instructions and is not a cap on the entire request. An exact fit is accepted. On overflow, the listing falls back to all names, then a count (e.g. `2 deferred tools`) and discovery instructions, never full declarations. No listing is added when disclosure is off or nothing is deferred.
+The budget is `min(thresholdPct / 100 × contextWindow, listingMaxTokens)`, or `min(5% × 128000, 4000) = 4000` by default. An exact fit counts.
 
-Full parameters can enter conversation history as a `tool_describe` result, not as a system prompt rewrite. A tool found by search or describe enters the current Session's warm set (bounded by `maxWarmTools`) but does not rewrite `tools:sdk` or the tool manifest again: DSH appends changed system prompts and runtime contexts to the Session history, so repeated declarations would stack context. The model uses the full schema returned by `tool_describe` and calls a discovered tool through `run_code`'s `tools.<name>` on later safe steps. Tool calls still go through Host approvals, guards, and session events; on-demand display is not access control.
+| Priority | Catalog body | Result in this session |
+| --- | --- | --- |
+| 1 | All names and descriptions | About 8,558 tokens, over budget |
+| 2 | All names | **About 355 tokens, selected** |
+| 3 | Tool count and discovery instructions | Used only if the names don't fit |
 
-### Advantage: discovery does not rewrite the prompt or stack context
+Going over budget never expands the full schemas. WSC omits the listing if disclosure is off or nothing is deferred. The host tool table retains `run_code`. Each session tracks up to `maxWarmTools` discoveries, but strict PTC never uses that warm set to rewrite `tools:sdk` or `dsh-wsc:catalog`. See the [host contract](./docs/contracts.md).
 
-In strict PTC, WSC deliberately never appends `tools:sdk` declarations or manifest changes for a "discovered" tool. The warm record is used only for loaded-state display and Session state observation; it does not participate in strict PTC declaration computation. While the tool catalog, resident policy, and similar inputs stay unchanged, `tools:sdk` and the `dsh-wsc:catalog` manifest stay unchanged on later safe steps. DSH therefore does not append a new system-prompt snapshot and runtime context to Session history every time a tool is discovered. Long Sessions do not accumulate multiple full declarations from repeated tool loading, and the prompt at the start of each request is not rewritten repeatedly, which helps keep the request prefix stable.
+</details>
 
-This does not reduce runtime callability: the DSH PTC executor builds `tools.<name>` bindings from the Host registry and current admission set when it runs `run_code`; the model obtains the full schema from the `tool_describe` result once and can then call the tool inside `run_code`. Tool calls still pass through Host approvals, guards, and session events. If history compaction makes the `tool_describe` result unavailable, the model can search or describe again without permanently writing the declaration back into the system prompt.
+<details>
+<summary>See a context breakdown from a long PTC conversation</summary>
 
-## Workspace control
+![DSH context browser showing the relative sizes of tool definitions, tool results, and messages in PTC](./docs/figures/PTC模式下实际消耗.png)
 
-**Settings → Workspace control** and the sidebar right-click **Workspace control…** share the same panel. The workspace entry edits that workspace's own override by default, and each row shows its effective layer. **Follow upper layer** deletes this layer's override and falls back to a parent workspace, the Profile, or the default.
+This screenshot is from a different session. It illustrates the distinction between tool definitions and tool results, not the first-request comparison above.
 
-Keyboard: the tabs support Left/Right and Home/End navigation; in a skill file viewer, Escape closes only the topmost viewer; opening the resident-tools popover moves focus to its Workspace control action, and Escape closes it back to the status line.
+</details>
 
-The search and filter toolbars on the Tools and Skills tabs stay visible while their content scrolls.
+## Workspace settings
 
-**Tools**
+- **Set shared defaults:** Open **Settings → Workspace control** to edit the Profile.
+- **Change one project:** Right-click the workspace in the sidebar, select **Workspace control…**, and check the workspace name at the top.
 
-- Tools are grouped by source (built-in / MCP / plugin / unknown), with source filtering and name or description search.
-- Blocks support on-demand/resident switches; saving checks source membership and revision so concurrent edits are not overwritten.
-- Policy inherits along canonical directory prefixes: child workspace > parent workspace > Profile > default. Ancestors must be registered workspaces and matching uses complete path segments (`/repo` never matches `/repository`).
-- Resident tools enter the model declarations directly; on-demand tools warm through search or describe. Policy affects only declarations and warming; it grants no permissions, and actual calls still go through Host approvals and guards.
+For example, use PTC by default, give a documentation project read-only permissions, and keep editing tools resident in your code project. New conversations start with the settings for that workspace.
 
-**General**
+### General: set defaults for new conversations
 
-Set model, reasoning effort, agent preset, and permission mode in Host defaults or a workspace override. Workspace overrides use the same directory inheritance chain as tool policy.
-
-| Field | When it applies |
+| Setting | When it applies |
 | --- | --- |
-| Agent preset | May be changed in the current conversation without changing defaults; new conversations (including blank-Session reuse) start from the workspace preset |
-| Permission mode | Only Sessions created afterwards |
-| Model, reasoning effort | Defaults apply at the next request for Sessions with no recorded model request; a manual change inside a conversation overrides only that Session and does not rewrite the saved Profile/workspace default |
-| Workspace defaults | Applied when a new root Session is created; Agent preset is reapplied for a new conversation (including blank-Session reuse); started and child Sessions are unchanged |
+| Agent preset | A new conversation uses the workspace preset, even when the host reuses a blank session. An explicitly requested preset takes precedence. |
+| Model and reasoning effort | Workspace settings apply to new root sessions. Profile defaults can also apply to existing sessions before their first model request. |
+| Permission mode | Only sessions created afterwards. Workspace overrides apply to new root sessions only. |
 
-Workspace model, reasoning effort, and permission defaults apply only when a new root Session is created; Profile-level model and reasoning defaults can apply to existing Sessions with no recorded model request.
+Switching models, reasoning effort, or presets inside a conversation doesn't change saved defaults. Workspace defaults don't retroactively change started sessions or child sessions.
 
-The workspace preset is the default for new conversations. A manual agent-preset change applies only to the current conversation and does not change the workspace default. A later new conversation, including when the Host reuses a blank Session, reapplies the current workspace preset. An explicitly specified preset in the new-conversation request takes precedence.
+### Tools: what should stay resident?
 
-**Diagnostics**
+| State | Meaning | Good for |
+| --- | --- | --- |
+| **Resident** (light green) | Full declaration in the initial PTC SDK | Tools you use in most conversations |
+| **On demand** | Listed in the catalog; parameters available on request | Occasional MCP or plugin tools |
+| **Mixed** (pale yellow) | One source has both resident and on-demand tools | Keeping only a few tools from a service resident |
 
-The Diagnostics tab reports current tool conflicts or "No conflicts found". When source information is incomplete, the Tools tab asks you to confirm ownership before setting a resident policy.
+Search by name or description, or filter by built-in, MCP, plugin, or unknown source. Change one tool or an entire source. Saving checks membership and revision to avoid overwriting concurrent edits. **Resident doesn't grant permission. On demand doesn't disable a plugin or stop an MCP server.**
 
-## Skill management
+Tool policies and general settings inherit per field: **current workspace → registered ancestors, nearest first → Profile → default**. For example, `/repo/app` can inherit from `/repo`, but `/repository` cannot. Each row shows the effective source. Choose **Follow upper layer** to remove the local override.
 
-The Skills tab is a management page shared by Settings and the workspace dialog:
+<details>
+<summary>Shortcuts, diagnostics, and keyboard navigation</summary>
 
-- **Current workspace first**: From Settings, the Host resolves the current Session's `cwd` to the deepest registered workspace; the workspace menu uses its target workspace. Without either, the page asks you to select a workspace, and a divider separates the top section from the full catalog. The top section is expanded by default and collapsible; when disabled Skills exist in the current-workspace context, a sibling collapsible Disabled section appears below it and above the divider, covering current-workspace-owned and user-root-global disabled Skills but not other workspaces'.
-- **Five tiers**: system built-in, user, workspace, preset, and plugin. System built-ins are kept separate from user additions; workspace, preset, and plugin providers are grouped separately. Disabled Skills remain in their own tier groups; disabled Skills in the current-workspace context also appear in the sibling Disabled section.
-- **Inventory**: user roots (`$DSH_HOME/skills`, `$DSH_AGENTS_HOME/skills`), every registered workspace's `.dsh/skills` and `.agents/skills` (including disabled entries under `.skill_disable/`), merged and deduplicated with the Host registry's global layer, live Agent scopes, and the current workspace's effective scope. One failing source marks the inventory incomplete; other sources remain visible.
-- **Read-only and writable**: system, preset, and plugin tiers and non-filesystem sources are read-only; user/workspace filesystem Skills are writable. The server checks tier, path, and content again.
-- **Files**: file tree, text viewing and editing; saving `SKILL.md` or a flat-file Skill validates name and description. The tree is capped at 2000 nodes and depth 6; text reads and writes at 1 MiB; binary files show metadata only. The server rejects `..`, absolute paths, and escaping symlinks.
-- **Tags**: kept in WSC's own store, never in Skill files, so read-only Skills can be tagged; at most 20 tags per Skill and 32 characters per tag, with tag filtering. Renaming or moving a Skill creates a new identity; old tags persist but are not migrated.
-- **Zip import and export**: any readable Skill can be exported; import targets the user root or the current workspace. Directory Skills use a top-level `<name>/` folder in both export and import, keeping nested files; flat-file Skills stay a top-level `.md` file. Existing same-name Skills are skipped, never overwritten; path traversal rejects the whole archive; entry and size limits apply (about 8 MiB uploaded zip, up to 2000 entries, 20 MiB uncompressed). Every Skill document is validated before import.
-- **Delete and toggle**: only user or workspace filesystem Skills. Disabling moves the Skill under `.skill_disable/` in its skill root; enabling moves it back; an existing target name is refused. Delete asks for a second confirmation, and the server still checks tier and path.
-- **Import to current workspace**: offered for user or workspace Skills not yet effective in the current workspace; copies the full directory or flat file into `.dsh/skills` in that workspace and skips same-name entries. System, preset, and plugin Skills are never copied.
+- Click the composer status line for a short list of resident **Profile** tools. The gear or **Resident tools** heading opens the current workspace's panel.
+- **Diagnostics** reports tool conflicts. If attribution is incomplete, confirm the source before making a tool resident.
+- The Tools and Skills filters stay visible as you scroll. Use Left/Right or Home/End to switch tabs. Escape closes the topmost Skill viewer or dismisses the resident-tools popover and returns focus to the status line.
 
-**Boundary:** the Host has no runtime per-workspace Skill hiding or filtering, and this page does not offer that policy. File-level changes alter the directories the Host actually discovers; the directory watcher may rebuild after a delay, and the page offers refresh. Imported or disabled Skills are seen by Sessions created afterwards in that workspace; the current Session is not promised to change immediately.
+</details>
 
-## What the agent can do
+## Skills
 
-When WSC owns discovery, it registers only `tool_search` and `tool_describe`. Describe a known name directly or search first. With an existing compatible bridge, the default coexistence mode keeps Web management available without registering a second bridge or taking over discovery.
+**See which Skills are active in this workspace first, then browse all sources.** Search across projects, inspect files, filter by tag, or copy a Skill from another project.
 
-**Breaking change:** Removed `dsh-wsc-setup`, `tool_slimmer_catalog`, `tool_slimmer_update_config`, and the `group` field in search results. Local keyword search works without configuration. Users can configure a matcher manually; tool sources, policy and Skill files remain in the Web panel. Host Skill invocation is unchanged.
+| Goal | Options and limits |
+| --- | --- |
+| Inspect, tag, or export | Tag or export any readable Skill as a zip, including read-only system, preset, and plugin Skills. |
+| Edit, disable, or delete | Only user and workspace filesystem Skills are writable. Disabling moves files into `.skill_disable/`; enabling moves them back. Deletion requires confirmation. |
+| Reuse a Skill here | Copy a user or workspace Skill not yet effective here into `.dsh/skills`, or import a zip into the user root or current workspace. Existing names are skipped, not overwritten. |
 
-## Configuration
+File operations change what the host discovers. **They don't temporarily hide Skills at runtime per workspace.** Directory updates can take time. Refresh the list and check imports or disabled Skills in a new session.
 
-### Plugin-row configuration
+<details>
+<summary>Skill sources, file limits, and imports</summary>
 
-The plugin row in `cordis.patch.yml` holds static tuning. Effective defaults in this bundle:
+- From Settings, the current session directory selects the deepest registered workspace. The context menu uses the workspace you clicked. The collapsible **Disabled** section below the effective Skills includes only user-root and current-workspace entries.
+- The catalog groups built-in, user, workspace, preset, and plugin Skills. It scans `$DSH_HOME/skills`, `$DSH_AGENTS_HOME/skills`, and `.dsh/skills` and `.agents/skills` in all registered workspaces, then deduplicates them against the host registry, live agents, and effective workspace scope. A failing source marks the list incomplete without hiding the others.
+- File trees allow 2,000 nodes and depth 6. Text reads and writes are capped at 1 MiB. Binary files show metadata only. Saving a Skill document validates its name and description. The server rejects paths or symlinks escaping the root and refuses name collisions when toggling Skills.
+- Tags live outside Skill files: up to 20 per Skill and 32 characters per tag. Moving or renaming a Skill leaves its previous tags behind without migrating them.
+- A zip contains top-level `<name>/` directories with nested files or top-level `.md` files for single-file Skills. Limits: about 8 MiB uploaded, 2,000 entries, 20 MiB unpacked. Import validates Skill documents and rejects the entire archive on path traversal.
+
+</details>
+
+## Configuration and upgrades
+
+**Using local search and the Web panel? No configuration file is required.** WSC stores tool policies, workspace defaults, and tags separately from the runtime JSON below.
+
+**Upgrading from an older version:** `dsh-wsc-setup`, `tool_slimmer_catalog`, `tool_slimmer_update_config`, and the search result field `group` have been removed. Legacy runtime `groups` are ignored, not validated, rewritten, or converted into policies. **Check your local configuration before upgrading:** valid `matcher`, `preload`, or `core` settings previously blocked by invalid groups may take effect again.
+
+<details>
+<summary>Optional reranking, configuration paths, and data sent externally</summary>
+
+- **Local search (default):** `tool_search({ query: "git_status" })` matches names and descriptions and returns `mode: "keyword"`, possibly with no matches. It doesn't contact an external search service.
+- **Reranking enabled:** WSC sends the query and candidate names and descriptions (e.g. `git_status: Show repository status`) to the configured rerank service. Timeouts, network errors, HTTP errors, and malformed responses fall back to keyword search with a sanitized error category.
+- **Optional preload:** On eligible non-strict paths, enabling preload with a matcher also sends the most recent available user text block. Strict PTC always skips preload.
+
+Edit `~/.dsh/dsh-wsc.json` locally (the root follows `DSH_HOME`). Keys are stored in plaintext. **Never paste them into chat or commit them to a project.** The endpoint, model, and key below are placeholders.
+
+```json
+{
+  "version": 1,
+  "scope": "user",
+  "matcher": {
+    "endpoint": "https://example.com/v1/rerank",
+    "apiKey": "<API key>",
+    "model": "your-rerank-model",
+    "topN": 10
+  },
+  "preload": { "enabled": false, "topK": 5 }
+}
+```
+
+`configScope` selects **one whole file** without merging fields. The default `user` reads only the user file. Both `project` and `auto` prefer a valid `<workspace>/.dsh/dsh-wsc.json` and otherwise fall back to the user file. A project file containing only legacy `groups` is a valid empty configuration and shadows the user matcher. WSC refuses to write project configurations containing `matcher.apiKey`. Existing project matchers remain readable and are not automatically migrated or removed.
+
+</details>
+
+<details>
+<summary>Advanced: plugin options and defaults</summary>
+
+These are the effective defaults in the bundled [cordis.patch.yml](./cordis.patch.yml).
 
 | Field | Default | Description |
 | --- | --- | --- |
@@ -181,51 +244,16 @@ The plugin row in `cordis.patch.yml` holds static tuning. Effective defaults in 
 | `maxWarmTools` | `8` | Per-Session warm-set cap |
 | `sourceAttribution` | `auto` | Observe sources at tool registration; `off` treats all sources as unknown |
 
-### Runtime configuration
-
-The rerank matcher, optional preload, and extra core tools are stored in:
-
-- User: `~/.dsh/dsh-wsc.json`
-- Project: `<workspace>/.dsh/dsh-wsc.json`
-
-The user path follows `DSH_HOME` (default `~/.dsh`). For semantic search, edit the user file locally and replace the example placeholders. Keys are stored in plaintext; never paste them into chat or commit them to a project. WSC's config store rejects project writes containing `matcher.apiKey` before writing, even if copied implicitly. Existing project matchers remain readable; no credentials are migrated or removed.
-
-`configScope` selects a **whole file**. The bundle defaults to `user` (user file only). Both `auto` and `project` prefer a valid project file for the current workspace and otherwise fall back to the user file. A project file containing only legacy `groups` is still a valid empty configuration; it does not inherit a user matcher. Groups are ignored without validation, rewriting, or conversion into sources or resident policy. **Review the selected file locally before upgrading:** valid matcher, preload or core settings previously blocked by invalid groups may take effect again.
-
-- Without a matcher, `tool_search({ query: "git_status" })` matches exact names and keywords in names or descriptions locally. It returns `mode: "keyword"`, possibly with no matches, without making a request.
-- With a matcher, search sends the query and candidate documents (e.g. `git_status: Show repository status`, no source or group prefix) to the configured compatible rerank service. Timeout, network, HTTP or malformed response failures fall back to keyword search with a safe diagnostic category.
-- Only on eligible non-strict paths with preload enabled and a configured matcher does preload also send the last available user text block. Strict PTC always skips preload.
-
-<details>
-<summary>Runtime config example</summary>
-
-```json
-{
-  "version": 1,
-  "scope": "user",
-  "matcher": {
-    "endpoint": "https://example.com/v1/rerank",
-    "apiKey": "<API key>",
-    "model": "your-rerank-model",
-    "topN": 10
-  },
-  "preload": { "enabled": false, "topK": 5 }
-}
-```
-
 </details>
 
-The Web Tools tab's on-demand/resident policy is stored in WSC's storage domain, not this JSON.
+<details>
+<summary>Backups, development, and packaging</summary>
 
-## Running and maintenance
+- Back up the Profile's `cordis.patch.yml`, `~/.dsh/storages/dsh_wsc_config.json`, runtime `dsh-wsc.json`, and Skill directories. Protect backups containing credentials.
+- DSH hot-reloads Profile configuration. Restart the Web service and refresh after changing host plugin code or `lib/`. Recheck PTC behavior after upgrading DSH.
+- Development checks: `npm run typecheck`, `npm test`, and `node --check client.js`. Before packaging, run `npm run build` and inspect `npm pack --dry-run`.
 
-- The target versions are DSH `0.2.2-rc.5` and Node.js `24.9+`. Changes to plugin code or `lib/` require a Web service restart; DSH hot-reloads Profile config.
-- Standard (Native) Sessions do not reduce tool declarations. On-demand exposure relies on the current PTC / `system-prompt/assemble` seam; re-verify after upgrading DSH.
-- On-demand/resident is not plugin disable, permission grant, or MCP server toggle. Workspace defaults apply only to new root Sessions; model and reasoning effort do not change Sessions with recorded requests; a manual model or reasoning-effort change inside a conversation overrides only that conversation, and saved Profile/workspace defaults are changed only from their configuration page.
-- The Skills page has no runtime per-workspace hiding; file changes depend on the Host directory rebuild.
-- Back up the DSH Profile `cordis.patch.yml`, `~/.dsh/storages/dsh_wsc_config.json`, runtime `dsh-wsc.json`, and Skill directories to retain tool policy, session defaults, tags, and Skill changes.
-- The package is `private` and not on npm. Run `npm run build` before packaging, and inspect the `npm pack --dry-run` file list.
-- Development checks: `npm run typecheck`, `npm test`, `npm run build`, and `node --check client.js`.
+</details>
 
 ## References
 
