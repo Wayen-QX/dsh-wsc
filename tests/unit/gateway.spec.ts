@@ -1,6 +1,7 @@
 import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it, vi } from 'vitest'
-import { createMemoryWorkspaceConfigDomain, WorkspaceConfigStore } from '../../src/config-store.ts'
+import { createMemoryWorkspaceConfigDomain, openWorkspaceConfigStore, WorkspaceConfigStore } from '../../src/config-store.ts'
+import { profileConfigSchema, skillTagEntrySchema, workspaceOverrideSchema } from '../../src/workspace-config.ts'
 import { DshWscGateway, type WscSessionState } from '../../src/gateway.ts'
 import { SessionStateUnavailable } from '../../src/session-state.ts'
 import { RuntimeConfigStore } from '../../src/config.ts'
@@ -24,8 +25,8 @@ function fixture(
     permissionMode?: string
     agentPreset?: string
   },
+  store = new WorkspaceConfigStore(createMemoryWorkspaceConfigDomain()),
 ) {
-  const store = new WorkspaceConfigStore(createMemoryWorkspaceConfigDomain())
   const save = vi.spyOn(store, 'saveProfile')
   const gateway = new DshWscGateway(new Context(), {
     store: async () => storage ? store : undefined,
@@ -138,6 +139,59 @@ describe('Workspace Control Host RPC', () => {
     expect(await changed.json()).toEqual({ ok: false, code: 'source-block-changed' })
     expect(save).not.toHaveBeenCalled()
     expect(store.profile()).toMatchObject({ revision: 0, tools: {} })
+  })
+
+  it('opens populated V1 records unchanged and keeps legacy groups independent of source policies', async () => {
+    const profile = {
+      schemaVersion: 1, revision: 17, tools: { beta: 'resident' }, skills: { alpha: false },
+      defaults: { model: { provider: 'fixture', model: 'original' } },
+      groups: [{ id: 'old', name: 'Legacy', members: ['alpha', 'other'], order: 0 }],
+    }
+    const parent = {
+      schemaVersion: 1, workspaceId: 'parent', revision: 8, tools: { alpha: 'resident' },
+      defaults: { agentPreset: 'ptc' }, skills: { alpha: true },
+    }
+    const child = {
+      schemaVersion: 1, workspaceId: 'child', revision: 12, tools: { alpha: 'on-demand' },
+      defaults: { reasoningEffort: 'high' }, skills: { beta: false },
+    }
+    const tagKey = 'user||user-dsh|filesystem|alpha'
+    const domain = createMemoryWorkspaceConfigDomain()
+    const overrides = domain.table('workspace_overrides')
+    const tags = domain.table('skill_tags')
+    await domain.global.set(profileConfigSchema.parse(profile))
+    for (const record of [parent, child]) await overrides.put(record.workspaceId, workspaceOverrideSchema.parse(record))
+    await tags.put(tagKey, skillTagEntrySchema.parse({ schemaVersion: 1, tags: ['legacy'] }))
+    const writes = [vi.spyOn(domain.global, 'set'), vi.spyOn(overrides, 'put'), vi.spyOn(overrides, 'delete'), vi.spyOn(tags, 'put'), vi.spyOn(tags, 'delete')]
+    const store = await openWorkspaceConfigStore({ open: async spec => {
+      expect(spec.version).toBe(1)
+      expect(spec.name).toBe('dsh_wsc_config')
+      return domain
+    } })
+    const dirs = [{ id: 'parent', title: 'Parent', path: '/repo' }, { id: 'child', title: 'Child', path: '/repo/app' }]
+    const { call } = fixture(true, sample(), undefined, () => ({ get: id => dirs.find(dir => dir.id === id), list: () => dirs }), undefined, store)
+    const snapshot = async () => (await (await call({ method: 'snapshot', workspaceId: 'child' })).json()).value
+    const initial = await snapshot()
+    expect(initial.sourceBlocks).toContainEqual(expect.objectContaining({ id: 'plugin:first', names: ['alpha', 'beta'], exposure: 'mixed' }))
+    expect(initial.defaults).toMatchObject({ agentPreset: { value: 'ptc' }, reasoningEffort: { value: 'high' } })
+    expect(store.profile()).toStrictEqual(profile)
+    expect(store.workspace('parent')).toStrictEqual(parent)
+    expect(store.workspace('child')).toStrictEqual(child)
+    expect(store.skillTags(tagKey)).toEqual(['legacy'])
+    for (const write of writes) expect(write).not.toHaveBeenCalled()
+
+    const block = { method: 'setSourceToolPolicy', workspaceId: 'child', sourceBlockId: 'plugin:first', names: ['alpha', 'beta'] }
+    expect((await call({ ...block, workspaceRevision: 12, exposure: 'resident' })).status).toBe(200)
+    expect(store.workspace('child')).toStrictEqual({ ...child, revision: 13, tools: { alpha: 'resident', beta: 'resident' } })
+    expect((await call({ ...block, workspaceRevision: 13, exposure: 'follow' })).status).toBe(200)
+    expect(store.workspace('child')).toStrictEqual({ ...child, revision: 14, tools: {} })
+    expect((await snapshot()).tools).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'alpha', exposure: 'resident', layer: expect.objectContaining({ workspaceId: 'parent' }) }),
+      expect.objectContaining({ name: 'beta', exposure: 'resident', sourceLayer: 'profile' }),
+    ]))
+    expect(store.profile()).toStrictEqual(profile)
+    expect(store.workspace('parent')).toStrictEqual(parent)
+    expect(store.skillTags(tagKey)).toEqual(['legacy'])
   })
 
   it('serves the workspace scope with its ancestor chain and per-tool layers', async () => {

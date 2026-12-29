@@ -3,7 +3,6 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import z from '@deepseek-ai/schemastery'
 import type { ConfigScope, PreloadConfig, RerankMatcherConfig, RuntimeFileConfig, RuntimeScope, ToolSearchConfig } from './types.ts'
-import { validateGroups } from './groups.ts'
 import { SafeRuntimeError, safeErrorMessage } from './safe-error.ts'
 
 export const RUNTIME_FILE = 'dsh-wsc.json'
@@ -70,7 +69,6 @@ export function parseRuntimeFile(text: string, path: string): RuntimeFileConfig 
   const config: {
     version?: number
     scope?: RuntimeScope
-    groups?: { name: string; tools?: string[]; prefixes?: string[] }[]
     matcher?: RerankMatcherConfig
     preload?: PreloadConfig
     core?: string[]
@@ -84,22 +82,6 @@ export function parseRuntimeFile(text: string, path: string): RuntimeFileConfig 
       throw new Error(`dsh-wsc: ${path}: "scope" must be "user" or "project"`)
     }
     config.scope = record.scope
-  }
-  if (record.groups !== undefined) {
-    if (!Array.isArray(record.groups)) throw new Error(`dsh-wsc: ${path}: "groups" must be an array`)
-    const groups = record.groups.map((entry): { name: string; tools?: string[]; prefixes?: string[] } => {
-      if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
-        throw new Error(`dsh-wsc: ${path}: each group must be an object`)
-      }
-      const group = entry as Record<string, unknown>
-      if (typeof group.name !== 'string') throw new Error(`dsh-wsc: ${path}: each group needs a string "name"`)
-      const tools = arrayOfStrings(group.tools, `${path}: group "${group.name}" "tools"`)
-      const prefixes = arrayOfStrings(group.prefixes, `${path}: group "${group.name}" "prefixes"`)
-      return { name: group.name, ...tools !== undefined ? { tools } : {}, ...prefixes !== undefined ? { prefixes } : {} }
-    })
-    const reason = validateGroups(groups)
-    if (reason !== undefined) throw new Error(`dsh-wsc: ${path}: invalid groups: ${reason}`)
-    config.groups = groups
   }
   if (record.matcher !== undefined) {
     if (record.matcher === null || typeof record.matcher !== 'object' || Array.isArray(record.matcher)) {
@@ -228,11 +210,6 @@ export class RuntimeConfigStore {
     }
     this.cache.delete(path)
     return path
-  }
-
-  /** Drop all cached reads (used by tests and by the update tool). */
-  invalidateAll(): void {
-    this.cache.clear()
   }
 
   private async read(path: string): Promise<RuntimeFileConfig | undefined> {

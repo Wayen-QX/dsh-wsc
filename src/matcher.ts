@@ -18,7 +18,7 @@ export interface RerankResponse {
  * and returns `{ results: [{ index, relevance_score }] }`.
  * @param matcher - endpoint/apiKey/model and optional topN.
  * @param query - the search query.
- * @param documents - one text per candidate (name + description + group).
+ * @param documents - one text per candidate (name + description).
  * @param timeoutMs - abort deadline for the request.
  * @returns hits sorted by relevance score, highest first.
  */
@@ -97,7 +97,7 @@ export async function searchCatalog(
   timeoutMs: number,
 ): Promise<SearchMatch[]> {
   if (entries.length === 0) return []
-  const documents = entries.map(entry => `${entry.group !== undefined ? `[${entry.group}] ` : ''}${entry.name}: ${entry.description}`)
+  const documents = entries.map(entry => `${entry.name}: ${entry.description}`)
   const hits = await rerank(matcher, query, documents, timeoutMs)
   const matches: SearchMatch[] = []
   for (const hit of hits) {
@@ -105,12 +105,11 @@ export async function searchCatalog(
     const entry = entries[hit.index]
     if (entry === undefined) continue
     matches.push({
-       name: entry.name,
-       description: entry.description,
-       group: entry.group,
-       score: hit.score,
-       ...(entry.source === undefined ? {} : { source: entry.source }),
-     })
+      name: entry.name,
+      description: entry.description,
+      score: hit.score,
+      ...(entry.source === undefined ? {} : { source: entry.source }),
+    })
   }
   return matches
 }
@@ -145,7 +144,6 @@ export function keywordSearch(query: string, entries: readonly CatalogEntry[], l
   return scored.slice(0, limit).map(({ entry, score }) => ({
     name: entry.name,
     description: entry.description,
-    group: entry.group,
     score,
     ...(entry.source === undefined ? {} : { source: entry.source }),
   }))

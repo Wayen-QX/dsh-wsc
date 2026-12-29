@@ -2,7 +2,7 @@
  * Strict `ptc` scopes keep their collapsed tool table (`run_code` only) and
  * carry every tool declaration in the `tools:sdk` prompt section instead. This
  * module re-renders that section from the same disclosed surface the plugin
- * applies to a native table, so deferred tools stop costing prompt tokens while
+ * applies to a native table. Deferred tools use a separate budgeted listing;
  * the bridge tools stay callable from inside `run_code`.
  * @module dsh-wsc/sdk
  */

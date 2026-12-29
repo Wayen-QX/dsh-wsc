@@ -12,7 +12,7 @@ export interface BridgeDeps {
         name: string;
         description: string;
     } | undefined;
-    /** Inject tools into the session's visible set for subsequent turns. */
+    /** Record discoveries for the owning Session. */
     warm(names: readonly string[], agent: ToolRunContext['agent']): void;
 }
 /**

@@ -65,7 +65,6 @@ window.__ModuleLoader__.load({
       .dsh-wsc-chevron { flex: none; color: var(--dsh-text-secondary, var(--dsw-alias-label-secondary)); font-size: 11px; }
       .dsh-wsc-switch { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px 3px 4px; border: 1px solid var(--dsh-border-subtle, var(--dsw-alias-border-l1)); border-radius: 999px; background: transparent; color: var(--dsh-text-secondary, var(--dsw-alias-label-secondary)); font: inherit; font-size: 11px; cursor: pointer; }
       .dsh-wsc-row > .dsh-wsc-switch { justify-self: end; }
-      .dsh-wsc-switch.on { border-color: transparent; background: color-mix(in srgb, var(--dsh-accent, var(--dsw-alias-state-success-primary)) 14%, transparent); color: var(--dsh-text-primary, var(--dsw-alias-label-primary)); }
       .dsh-wsc-switch:disabled { opacity: 0.55; cursor: default; }
       .dsh-wsc-switch-track { position: relative; flex: none; inline-size: 24px; block-size: 13px; border: 1px solid var(--dsh-border-subtle, var(--dsw-alias-border-l1)); border-radius: 999px; background: var(--dsh-bg-surface, var(--dsw-alias-bg-layer-2)); transition: background 120ms ease; }
       .dsh-wsc-switch.on .dsh-wsc-switch-track { background: var(--dsh-accent, var(--dsw-alias-state-success-primary)); border-color: transparent; }
@@ -121,9 +120,10 @@ window.__ModuleLoader__.load({
       .dsh-wsc-skill-main { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-inline-size: 0; }
       .dsh-wsc-skill-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--dsh-text-secondary, var(--dsw-alias-label-secondary)); font-size: 12px; min-inline-size: 0; overflow-wrap: anywhere; }
       .dsh-wsc-skill-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-      .dsh-wsc-skill-badge { display: inline-block; padding: 1px 6px; border: 1px solid var(--dsh-border-subtle, var(--dsw-alias-border-l1)); border-radius: 999px; color: var(--dsh-text-secondary, var(--dsw-alias-label-secondary)); font-size: 11px; line-height: 1.5; }
-      .dsh-wsc-skill-badge.effective { border-color: transparent; background: color-mix(in srgb, var(--dsh-accent, var(--dsw-alias-state-success-primary)) 16%, transparent); color: var(--dsh-text-primary, var(--dsw-alias-label-primary)); }
-      .dsh-wsc-skill-badge.warn { border-color: transparent; background: color-mix(in srgb, var(--dsh-warning, var(--dsw-alias-state-warn-primary)) 16%, transparent); }
+      .dsh-wsc-exposure-badge, .dsh-wsc-skill-badge { display: inline-block; padding: 1px 6px; border: 1px solid var(--dsh-border-subtle, var(--dsw-alias-border-l1)); border-radius: 999px; color: var(--dsh-text-secondary, var(--dsw-alias-label-secondary)); font-size: 11px; line-height: 1.5; }
+      .dsh-wsc-pill.workspace, .dsh-wsc-badge.workspace,
+      .dsh-wsc-switch.on, .dsh-wsc-exposure-badge.resident, .dsh-wsc-skill-badge.effective { border-color: transparent; background: color-mix(in srgb, var(--dsh-accent, var(--dsw-alias-state-success-primary)) 16%, transparent); color: var(--dsh-text-primary, var(--dsw-alias-label-primary)); }
+      .dsh-wsc-switch.mixed, .dsh-wsc-exposure-badge.mixed, .dsh-wsc-skill-badge.warn { border-color: transparent; background: color-mix(in srgb, var(--dsh-warning, var(--dsw-alias-state-warn-primary)) 16%, transparent); }
       .dsh-wsc-skill-tag { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--dsh-accent, var(--dsw-alias-state-success-primary)) 12%, transparent); font-size: 11px; }
       .dsh-wsc-tag-remove { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; line-height: 1; }
       .dsh-wsc-skill-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
@@ -774,13 +774,17 @@ window.__ModuleLoader__.load({
           conflicts > 0 ? h('span', { className: 'dsh-wsc-dock-warn' }, t('dockConflicts').replace('{count}', String(conflicts))) : null))
     }
 
-    function Pill({ children }) { return h('span', { className: 'dsh-wsc-pill' }, children) }
-    function SourceBadge({ source }) { return h('span', { className: 'dsh-wsc-badge' }, source) }
+    function Pill({ children, workspace }) {
+      return h('span', { className: workspace ? 'dsh-wsc-pill workspace' : 'dsh-wsc-pill' }, children)
+    }
+    function SourceBadge({ source, workspace }) {
+      return h('span', { className: workspace ? 'dsh-wsc-badge workspace' : 'dsh-wsc-badge' }, source)
+    }
 
-    function ExposureSwitch({ checked, label, disabled, onChange }) {
+    function ExposureSwitch({ checked, mixed, label, disabled, onChange }) {
       return h('button', {
         type: 'button', role: 'switch', 'aria-checked': checked,
-        className: `dsh-wsc-switch${checked ? ' on' : ''}`, disabled, onClick: onChange,
+        className: `dsh-wsc-switch${checked ? ' on' : mixed ? ' mixed' : ''}`, disabled, onClick: onChange,
       },
         h('span', { className: 'dsh-wsc-switch-track', 'aria-hidden': true }, h('span', { className: 'dsh-wsc-switch-knob' })),
         h('span', { className: 'dsh-wsc-switch-label' }, label))
@@ -913,7 +917,9 @@ window.__ModuleLoader__.load({
         if (layer && layer.kind === 'profile') return t('layerProfile')
         return t('layerDefault')
       }
-      const exposureLabel = value => value === 'resident' ? t('resident') : value === 'mixed' ? t('exposureMixed') : t('onDemand')
+      const exposureLabel = value => value === 'resident' || value === 'mixed'
+        ? h('span', { className: `dsh-wsc-exposure-badge ${value}` }, t(value === 'resident' ? 'resident' : 'exposureMixed'))
+        : t('onDemand')
       const exposureSelect = (value, label, onChange) => h('select', {
         className: 'dsh-wsc-select', value, disabled: saving, 'aria-label': label, onChange: event => onChange(event.target.value),
       },
@@ -968,23 +974,20 @@ window.__ModuleLoader__.load({
         const open = expanded.has(block.id)
         const exposure = blockExposure(block)
         const meta = t('blockTools').replace('{count}', String(block.names.length))
-          + (exposure === 'mixed' ? ` \u00b7 ${t('exposureMixed')}` : '')
         return h('div', { className: `dsh-wsc-block${index % 2 === 1 ? ' alt' : ''}`, key: block.id },
           h('div', { className: 'dsh-wsc-block-head' },
             h('button', { className: 'dsh-wsc-block-toggle', type: 'button', 'aria-expanded': open, onClick: () => toggleBlock(block.id) },
               h('span', { className: 'dsh-wsc-chevron', 'aria-hidden': true }, open ? '\u25be' : '\u25b8'),
               h('span', { className: 'dsh-wsc-block-title' }, blockLabel(block)),
-              h('span', { className: 'dsh-wsc-block-meta' }, meta)),
-            workspaceScope === undefined ? null : h('span', { className: 'dsh-wsc-effective dsh-wsc-effective-inline' },
-              (() => {
-                const values = new Set(blockMembers(block.id).map(member => member.exposure))
-                return values.size === 1 ? exposureLabel([...values][0]) : t('exposureMixed')
-              })()),
+              h('span', { className: 'dsh-wsc-block-meta' }, meta),
+              exposure === 'mixed' && (workspaceScope === undefined || block.exposure !== 'mixed') ? exposureLabel('mixed') : null),
+            workspaceScope === undefined ? null : h('span', { className: 'dsh-wsc-effective dsh-wsc-effective-inline' }, exposureLabel(block.exposure)),
             h('div', { className: 'dsh-wsc-block-actions' },
               h('span', { className: 'dsh-wsc-block-scope' }, t('blockScope')),
               workspaceScope === undefined
                 ? h(ExposureSwitch, {
                   checked: exposure === 'resident',
+                  mixed: exposure === 'mixed',
                   label: exposure === 'mixed' ? t('exposureMixed') : exposure === 'resident' ? t('resident') : t('onDemand'),
                   disabled: saving,
                   onChange: () => setBlockDraft(block, exposure === 'resident' ? 'on-demand' : 'resident'),
@@ -1206,9 +1209,10 @@ window.__ModuleLoader__.load({
         if (layer.kind === 'profile') return t('layerProfile')
         return t('layerDefault')
       }
+      const ownLayer = layer => workspaceScope !== undefined && layer?.kind === 'workspace' && layer.workspaceId === workspaceId
       const layerBadge = (layer, fallbackSource) => workspaceScope === undefined
         ? h(SourceBadge, { source: fallbackSource })
-        : h(SourceBadge, { source: layerLabel(layer) })
+        : h(SourceBadge, { source: layerLabel(layer), workspace: layer?.kind === 'workspace' })
       const row = (key, label, control, meta, note, error) => h('div', { className: 'dsh-wsc-setting', key },
         h('div', null,
           h('div', { className: 'dsh-wsc-setting-label' }, label),
@@ -1216,7 +1220,6 @@ window.__ModuleLoader__.load({
           error ? h('div', { className: 'dsh-wsc-note', role: 'alert' }, error) : null),
         h('div', { className: 'dsh-wsc-setting-meta' }, control, meta))
       const followButton = field => h('button', { className: 'dsh-wsc-secondary', type: 'button', disabled: saving, onClick: () => setFollow(field) }, t('followUpper'))
-      const ownLayer = layer => workspaceScope !== undefined && layer?.kind === 'workspace' && layer.workspaceId === workspaceId
 
       const modelSelect = h('select', { className: 'dsh-wsc-select', value: selectedModelKey, disabled: saving || !data.writable || modelOptions.length === 0 || follow.model, onChange: event => {
         const [provider, model] = event.target.value.split('\u0000')
@@ -1865,7 +1868,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dsh-wsc-lead' },
           h('div', { className: 'dsh-wsc-pills' },
             workspaceScoped
-              ? h(Pill, null, t('workspaceContext').replace('{name}', scopeName))
+              ? h(Pill, { workspace: true }, t('workspaceContext').replace('{name}', scopeName))
               : h(Pill, null, t('profileScope'))),
           h('p', { className: 'dsh-wsc-intro' }, t(workspaceScoped ? 'introWorkspace' : 'intro'))),
         h('div', { className: 'dsh-wsc-tabs', role: 'tablist', 'aria-orientation': 'horizontal', 'aria-label': t('settingsTitle') },

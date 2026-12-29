@@ -1,16 +1,8 @@
 /**
  * dsh-wsc: DSH Workspace Control with on-demand tool exposure.
  *
- * When the model-visible tool catalog is large, the `system-prompt/assemble`
- * waterfall replaces the visible tool schemas with the search and describe
- * bridge tools plus a tiered grouped manifest; long-tail tools are discovered
- * through a configured rerank model and invoked by their real name on the next
- * safe step, so approvals, guards, and session events stay on the Host path.
- * Core tools stay
- * eager. Tool groups, the rerank matcher, and optional preload live in a
- * runtime config file (`~/.dsh/dsh-wsc.json` or
- * `<workspace>/.dsh/dsh-wsc.json`) that the bundled
- * `dsh-wsc-setup` skill writes after conversational setup.
+ * Strict PTC keeps the Host transport and uses a budgeted tool listing.
+ * Discovery never grants execution: approvals, guards and events stay on the Host.
  * @module dsh-wsc
  */
 
@@ -18,7 +10,6 @@ import type { Context } from '@deepseek-ai/cordis'
 import { RuntimeConfigStore, ToolSearchConfigSchema } from './config.ts'
 import { ToolSearchEngine } from './engine.ts'
 import { BRIDGE_NAMES, registerBridgeTools, type BridgeDeps } from './bridge.ts'
-import { registerManagementTools, registerSetupSkill } from './setup.ts'
 import { openWorkspaceConfigStore, StoredWorkspacePolicyProvider, type AgentWorkspaceLike, type StorageDomainLike, type WorkspaceConfigStore, type WorkspaceRegistryLike } from './config-store.ts'
 import { applyNewConversationPreset, applyWorkspaceSessionDefaults, type SessionDefaultAgent, type SessionDefaultPermission, type SessionDefaultPreset } from './session-defaults.ts'
 import { installSessionCreateGuard } from './new-conversation-preset.ts'
@@ -37,8 +28,7 @@ export const inject = ['tools', 'skills']
 export const Config = ToolSearchConfigSchema
 
 /**
- * Apply the plugin: register the assemble waterfall transform, the search and
- * describe tools, the setup/management tools, and the onboarding skill.
+ * Register Web management and, when unclaimed, the discovery bridge.
  * @param ctx - the plugin context.
  * @param config - validated static tuning from cordis.yml.
  * @returns the engine instance (usable by the runtime and tests).
@@ -241,7 +231,6 @@ export function apply(ctx: Context, config: ToolSearchConfig): ToolSearchEngine 
   // a later-registered listener inside next() may still override this result.
   ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
     const settled = await next()
-    if (config.enabled === 'off') return settled
     return engine.assemble(settled, context.scope, context.toolSet)
   })
 
@@ -251,7 +240,5 @@ export function apply(ctx: Context, config: ToolSearchConfig): ToolSearchEngine 
     warm: (names, agent) => engine.warmTools(agent, names),
   }
   registerBridgeTools(ctx, deps)
-  registerManagementTools(ctx, engine)
-  registerSetupSkill(ctx)
   return engine
 }

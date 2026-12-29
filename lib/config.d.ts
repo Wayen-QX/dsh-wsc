@@ -55,8 +55,6 @@ export declare class RuntimeConfigStore {
      * @returns the absolute path written.
      */
     write(scope: RuntimeScope, cwd: string | undefined, data: RuntimeFileConfig): Promise<string>;
-    /** Drop all cached reads (used by tests and by the update tool). */
-    invalidateAll(): void;
     private read;
 }
 //# sourceMappingURL=config.d.ts.map

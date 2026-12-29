@@ -48,7 +48,8 @@ describe('parseRuntimeFile', () => {
       preload: { enabled: true, topK: 3 },
       core: ['read_file'],
     }), 'path')
-    expect(config.groups).toHaveLength(2)
+    expect(config).not.toHaveProperty('groups')
+    expect(config.core).toEqual(['read_file'])
     expect(config.matcher?.model).toBe('qwen3-reranker')
     expect(config.preload?.topK).toBe(3)
   })
@@ -61,9 +62,8 @@ describe('parseRuntimeFile', () => {
     expect(() => parseRuntimeFile('{oops', 'path')).toThrow(/not valid JSON/)
   })
 
-  it('rejects a duplicate group name', () => {
-    expect(() => parseRuntimeFile(JSON.stringify({ groups: [{ name: 'a', tools: ['x'] }, { name: 'a', tools: ['y'] }] }), 'p'))
-      .toThrow(/duplicate group name "a"/)
+  it.each(['null', '[]', 'false'])('still rejects non-object JSON (%s)', text => {
+    expect(() => parseRuntimeFile(text, 'p')).toThrow('expected a JSON object')
   })
 
   it('rejects a matcher missing apiKey', () => {
@@ -79,14 +79,19 @@ describe('RuntimeConfigStore', () => {
     expect(resolved.path).toBe(userConfigPath())
   })
 
-  it('prefers the project file under auto', async () => {
+  it('selects an old groups-only project as an empty file, not a user matcher overlay', async () => {
     const proj = join(home, 'proj')
     await mkdir(join(proj, '.dsh'), { recursive: true })
     await writeFile(join(proj, '.dsh', RUNTIME_FILE), JSON.stringify({ groups: [{ name: 'p', tools: ['x'] }] }))
-    const resolved = await store().resolve('auto', proj)
-    expect(resolved.scope).toBe('project')
-    expect(resolved.path).toBe(projectConfigPath(proj))
-    expect(resolved.config.groups).toHaveLength(1)
+    const s = store()
+    const matcher = { endpoint: 'https://fixture.invalid', apiKey: 'fixture-key', model: 'fixture' }
+    await s.write('user', undefined, { matcher })
+    const bytes = await readFile(projectConfigPath(proj))
+    for (const scope of ['project', 'auto'] as const) {
+      expect(await s.resolve(scope, proj)).toStrictEqual({ scope: 'project', path: projectConfigPath(proj), config: {} })
+    }
+    expect((await s.resolve('user', proj)).config.matcher).toEqual(matcher)
+    expect(await readFile(projectConfigPath(proj))).toEqual(bytes)
   })
 
   it('uses only the user file under user scope', async () => {
@@ -100,12 +105,12 @@ describe('RuntimeConfigStore', () => {
   it('writes a project config and reloads it', async () => {
     const proj = join(home, 'proj')
     const s = store()
-    const data: RuntimeFileConfig = { groups: [{ name: 'git', tools: ['git_status'] }] }
+    const data: RuntimeFileConfig = { core: ['git_status'], preload: { enabled: false, topK: 3 } }
     const path = await s.write('project', proj, data)
     expect(path).toBe(projectConfigPath(proj))
     const resolved = await s.resolve('project', proj)
     expect(resolved.scope).toBe('project')
-    expect(resolved.config.groups?.[0]?.name).toBe('git')
+    expect(resolved.config).toMatchObject(data)
     const onDisk = JSON.parse(await readFile(path, 'utf8')) as RuntimeFileConfig
     expect(onDisk.version).toBe(1)
     expect(onDisk.scope).toBe('project')
@@ -181,13 +186,37 @@ describe('RuntimeConfigStore', () => {
     await expect(s.write('user', undefined, {})).rejects.toMatchObject({ code: 'config-write-failed' })
   })
 
-  it('rejects duplicate explicit members on disk and falls back without rewriting the project', async () => {
+  it.each([
+    null, 'obsolete', { name: 'bad' }, [{ name: '', tools: [123] }],
+    [{ name: 'a', tools: ['x'] }, { name: 'a', tools: ['y'] }],
+    [{ name: 'a', tools: ['x'] }, { name: 'b', tools: ['x'] }],
+    [{ name: 'a', prefixes: ['mcp_'] }, { name: 'b', prefixes: ['mcp_api_'], tools: ['mcp_api_read'] }],
+  ].map(groups => ({ groups })))('ignores legacy groups without blocking other valid settings or migrating files (case %#)', async ({ groups }) => {
     const warnings: string[] = []
     const s = new RuntimeConfigStore(message => warnings.push(message))
-    const proj = join(home, 'duplicate-members')
+    const proj = join(home, 'legacy')
+    await mkdir(join(proj, '.dsh'), { recursive: true })
+    const settings = {
+      matcher: { endpoint: 'https://fixture.invalid', apiKey: 'fixture-key', model: 'fixture' },
+      preload: { enabled: true, topK: 2 }, core: ['only_this'], version: 1,
+    }
+    for (const scope of ['user', 'project'] as const) {
+      const path = scope === 'user' ? userConfigPath() : projectConfigPath(proj)
+      const bytes = JSON.stringify({ groups, scope, ...settings }, null, 4)
+      await writeFile(path, bytes)
+      expect(await s.resolve(scope, proj)).toStrictEqual({ scope, path, config: { scope, ...settings } })
+      expect(await readFile(path, 'utf8')).toBe(bytes)
+    }
+    expect(warnings).toEqual([])
+  })
+
+  it.each([{ version: '1' }, { scope: 'auto' }, { matcher: { apiKey: '' } }, { preload: { enabled: true, topK: 0 } }, { core: [123] }])('still rejects invalid supported fields and falls back (case %#)', async invalid => {
+    const warnings: string[] = []
+    const s = new RuntimeConfigStore(message => warnings.push(message))
+    const proj = join(home, 'project')
     await s.write('user', undefined, { core: ['retained'] })
     await mkdir(join(proj, '.dsh'), { recursive: true })
-    const bytes = JSON.stringify({ groups: [{ name: 'a', tools: ['fixture-private-key'] }, { name: 'b', tools: ['fixture-private-key'] }] })
+    const bytes = JSON.stringify({ groups: 'fixture-private-key', ...invalid })
     await writeFile(projectConfigPath(proj), bytes)
     expect(await s.resolve('auto', proj)).toMatchObject({ scope: 'user', config: { core: ['retained'] } })
     expect(warnings.join('\n')).toContain('invalid-runtime-config')

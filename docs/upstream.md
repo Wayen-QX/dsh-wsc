@@ -13,31 +13,30 @@ Reference files were read from the locked `reference/dsh-tool-search` checkout r
 
 ## Selectively adapted source
 
-The initial P0 implementation copies the following search primitives as a starting point, with the package identity and runtime config namespace changed to `dsh-wsc`:
+The initial P0 implementation copied the following search primitives as a starting point, with the package identity and runtime config namespace changed to `dsh-wsc`:
 
 - `src/types.ts`
 - `src/config.ts`
 - `src/catalog.ts`
-- `src/groups.ts`
 - `src/matcher.ts`
 - `src/disclosure.ts`
 - `src/ptc.ts`
 - `src/sdk.ts`
 - `src/engine.ts`
 - `src/bridge.ts`
-- `src/setup.ts`
 
-The reference tests for configuration, groups, matcher, and disclosure were copied into `tests/unit/` and adjusted for the new source layout and product decisions.
+The original setup and custom grouping modules have since been removed. The adapted tests in `tests/unit/` now cover flat listings, configuration compatibility, ranking and disclosure.
 
 ## Deliberate differences already applied
 
 1. Product package identity is `dsh-wsc`, not `dsh-tool-search`.
 2. Runtime config path is `.dsh/dsh-wsc.json`.
-3. User-facing setup skill is named `dsh-wsc-setup`.
-4. Only `tool_search` and `tool_describe` are registered as eager bridge tools. The generic `tool_call` bridge is not carried into WSC because the approved design uses native direct calls and PTC SDK direct calls instead of the known incompatible generic bridge.
+3. Users maintain runtime files directly. Legacy `groups` have no effect on disclosure, source attribution or search. Keyword search is the local default; optional reranking receives `name: description` in catalog order.
+4. Only `tool_search` and `tool_describe` are registered by WSC, and only when it owns discovery. The generic `tool_call` bridge is not carried into WSC because the approved design uses native direct calls and PTC SDK direct calls instead of the known incompatible generic bridge.
 5. `tool_search` and `tool_describe` warm the real tool for later safe steps. In strict PTC the warm set does not rewrite `tools:sdk` or the manifest: the model uses the schema returned by `tool_describe` and invokes the admitted binding through `run_code`'s `tools.<name>`, avoiding stacked in-history system-prompt/context updates. The Host remains responsible for execution, approval, guards, conditions, and durable events.
 6. The PTC renderer path remains runtime-aware and is not replaced with a fixed function-body prompt.
+7. The deferred manifest uses a sorted copy of the admitted tail. It fits the full body, all names, or a count and discovery instructions; it does not declare parameter schemas. Web source blocks and workspace policy use the independent management catalog.
 
-## Not yet claimed
+## Host boundary
 
-The copied search foundation does not yet satisfy the complete WSC product scope. Profile/Workspace two-layer configuration, source attribution, conflict diagnostics, normal Web defaults, Skill model-side policy, Client management UI, lifecycle recovery, and isolated install verification remain implementation and acceptance work.
+On DSH 0.2.2-rc.5 the Native table remains Host-owned. The strict PTC listing budget and execution boundary are described in [the Host contract](contracts.md). Offline fixtures are not live Profile acceptance.

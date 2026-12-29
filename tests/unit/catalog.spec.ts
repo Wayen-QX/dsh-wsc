@@ -1,7 +1,7 @@
 import { Context } from '@deepseek-ai/cordis'
 import { defineTool, ToolsService } from '@deepseek-ai/dsh-tools'
 import { describe, expect, it } from 'vitest'
-import { buildCatalogView, profileToolCatalog, registerWscTool, snapshotCatalog, unionToolCatalog } from '../../src/catalog.ts'
+import { describeTool, profileToolCatalog, registerWscTool, snapshotCatalog, unionToolCatalog } from '../../src/catalog.ts'
 
 describe('catalog source and runtime state', () => {
   const schemas = [
@@ -10,21 +10,20 @@ describe('catalog source and runtime state', () => {
   ]
 
   it('marks unavailable source attribution as unknown instead of guessing', () => {
-    const entries = snapshotCatalog(schemas, [])
+    const entries = snapshotCatalog(schemas)
+    expect(entries.map(entry => entry.name)).toEqual(['tool_a', 'tool_b'])
+    for (const entry of entries) expect(entry).not.toHaveProperty('group')
     expect(entries[0]?.source).toMatchObject({ kind: 'unknown', confidence: 'unknown' })
   })
 
-  it('keeps deferred and loaded as separate catalog states', () => {
-    const entries = snapshotCatalog(schemas, [])
-    const view = buildCatalogView(entries, new Set(['tool_b']), new Set(['tool_a']))
-    expect(view.tools).toEqual([
-      expect.objectContaining({ name: 'tool_a', deferred: false, loaded: true }),
-      expect.objectContaining({ name: 'tool_b', deferred: true, loaded: false }),
-    ])
+  it('returns only the requested schema, not source or management state', () => {
+    const entries = snapshotCatalog(schemas)
+    expect(describeTool(entries, 'tool_b')).toStrictEqual(schemas[1])
+    expect(describeTool(entries, 'missing')).toBeUndefined()
   })
 
   it('preserves verified source metadata supplied by the Host adapter', () => {
-    const entries = snapshotCatalog(schemas, [], name => name === 'tool_a'
+    const entries = snapshotCatalog(schemas, name => name === 'tool_a'
       ? { kind: 'plugin', id: 'plugin-a', label: 'Plugin A', confidence: 'verified' }
       : undefined)
     expect(entries[0]?.source).toEqual({ kind: 'plugin', id: 'plugin-a', label: 'Plugin A', confidence: 'verified' })

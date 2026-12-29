@@ -5,8 +5,11 @@ import { basename, dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { RuntimeConfigStore } from '../../src/config.ts'
+import { estimateTokens } from '../../src/catalog.ts'
+import { MANIFEST_CONTEXT } from '../../src/disclosure.ts'
+import { PTC_MANIFEST_HEADER } from '../../src/sdk.ts'
 import { ToolSearchEngine } from '../../src/engine.ts'
-import type { RuntimeFileConfig, ToolSearchConfig, UpdateConfigInput } from '../../src/types.ts'
+import type { RuntimeFileConfig, ToolSearchConfig } from '../../src/types.ts'
 
 const key = 'fixture-private-matcher-key'
 const matcher = { endpoint: 'https://fixture.invalid/rerank?token=fixture-private-matcher-key', apiKey: key, model: 'fixture' }
@@ -56,7 +59,68 @@ async function fixture(runtime: RuntimeFileConfig = {}, legacyProject = false, s
   return { store, engine, agent, cwd, warnings, ctx, native, ptc }
 }
 
+describe('listing budget and direct presentation', () => {
+  const rows = Array.from({ length: 24 }, (_, i) => ({
+    name: `mcp__rare__lookup_${String(i).padStart(2, '0')}`,
+    description: 'Lookup\n  星历', parameters: { type: 'object', properties: { hidden_arg: { type: 'string' } } },
+  }))
+  const names = rows.map(row => `- ${row.name}`).join('\n')
+  const full = rows.map(row => `- ${row.name}: Lookup 星历`).join('\n')
+  it.each([
+    [estimateTokens(full), full], [estimateTokens(full) - 1, names],
+    [estimateTokens(names), names], [estimateTokens(names) - 1, '24 deferred tools'],
+  ] as const)('uses the exact rendered body at a budget of %i', async (listingMaxTokens, expected) => {
+    const { ctx, agent, engine, ptc } = await fixture({}, false, true, { listingMaxTokens, enabled: 'auto', minCatalogSize: 100 })
+    const admitted = vi.mocked(ctx.tools.schemas)
+    admitted.mockReturnValue([...schemas.slice(0, 2), ...rows.toReversed()])
+    const result = await engine.assemble(ptc(), agent)
+    expect(result.contexts).toStrictEqual([{ name: MANIFEST_CONTEXT, text: `${PTC_MANIFEST_HEADER}\n\n${expected}` }])
+    expect(result.tools?.map(tool => tool.name)).toEqual(['run_code'])
+    expect(JSON.stringify(result.sections)).not.toMatch(/mcp__rare|hidden_arg/)
+    admitted.mockReturnValue([...schemas.slice(0, 2), ...rows])
+    expect((await engine.assemble(ptc(), agent)).contexts).toStrictEqual(result.contexts)
+  })
+
+  it.each([['auto', 4, false], ['auto', 3, true], ['on', 100, true]] as const)('uses admitted size for %s with floor %i', async (enabled, minCatalogSize, deferred) => {
+    const { engine, agent, native } = await fixture({}, false, false, { enabled, minCatalogSize })
+    const original = native()
+    const result = await engine.assemble(original, agent)
+    if (!deferred) expect(result).toBe(original)
+    else {
+      expect(result.tools?.map(tool => tool.name)).toEqual(['tool_search', 'tool_describe'])
+      expect(result.contexts[0]?.text).toContain('fixture_target: fixture_target')
+    }
+  })
+
+  it('leaves disabled PTC and unsupported Native presentations alone without reading runtime settings', async () => {
+    for (const enabled of ['off', 'on'] as const) {
+      const { engine, agent, store, ptc, native } = await fixture({}, false, 'auto', { enabled })
+      const read = vi.spyOn(store, 'resolve')
+      const original = enabled === 'off' ? ptc() : native()
+      expect(await engine.assemble(original, agent)).toBe(original)
+      expect(read).not.toHaveBeenCalled()
+    }
+  })
+
+  it('preserves the original assembly with no deferred tools or an empty registry', async () => {
+    const { engine, agent, ctx, native } = await fixture()
+    for (const tools of [[], schemas.slice(0, 2)]) {
+      vi.mocked(ctx.tools.schemas).mockReturnValue(tools)
+      const original = { ...native(), tools }
+      expect(await engine.assemble(original, agent)).toBe(original)
+    }
+  })
+})
+
 describe('non-forced deferred disclosure', () => {
+  it('retains discovery, skill, transport and both core lists outside strict mode', async () => {
+    const { engine, ctx, agent, native } = await fixture({ core: ['fixture_other'] }, false, false, { core: ['static_core'] })
+    const tools = [...schemas, ...['skill', 'run_code', 'static_core'].map(name => ({ name, description: name, parameters: {} }))]
+    vi.mocked(ctx.tools.schemas).mockReturnValue(tools)
+    const result = await engine.assemble({ ...native(), tools }, agent)
+    expect(result.tools?.map(tool => tool.name)).toEqual(['tool_search', 'tool_describe', 'fixture_other', 'skill', 'run_code', 'static_core'])
+  })
+
   it('slims the PTC SDK section when the catalog exceeds the size floor', async () => {
     const { engine, agent, ptc } = await fixture({}, false, false, { enabled: 'auto' })
     const result = await engine.assemble(ptc(), agent)
@@ -137,16 +201,16 @@ describe('preload path and failure boundaries', () => {
 
 describe('missing-matcher preload runtime diagnostics', () => {
   it('keeps disclosure on-demand and deduplicates warnings per Session and config cycle', async () => {
-    const { engine, agent, warnings, native } = await fixture({ preload: { enabled: true, topK: 1 } })
+    const { engine, agent, warnings, native, store } = await fixture({ preload: { enabled: true, topK: 1 } })
     const result = await engine.assemble(native(), agent)
     expect(result.tools?.map(tool => tool.name)).not.toContain('fixture_target')
     await engine.assemble(native(), agent)
-    await engine.catalogView(agent)
+    await engine.search('absent', 1, agent)
     expect(warnings.filter(message => message.includes('preload-matcher-missing'))).toHaveLength(1)
     const second = { ...agent, session: { ...agent.session, id: 'fixture-b' } } as unknown as Agent
     await engine.assemble(native(), second)
     expect(warnings.filter(message => message.includes('preload-matcher-missing'))).toHaveLength(2)
-    await engine.updateConfig({ core: [] }, agent)
+    await store.write('user', undefined, { core: [], preload: { enabled: true, topK: 1 } })
     await engine.assemble(native(), agent)
     expect(warnings.filter(message => message.includes('preload-matcher-missing'))).toHaveLength(3)
     expect(engine.warmNamesFor(agent)).toEqual([])
@@ -157,7 +221,7 @@ describe('missing-matcher preload runtime diagnostics', () => {
   it('does not warn for disabled preload', async () => {
     const { engine, agent, warnings, native } = await fixture({ preload: { enabled: false, topK: 1 } })
     await engine.assemble(native(), agent)
-    await engine.catalogView(agent)
+    await engine.search('absent', 1, agent)
     expect(warnings).toEqual([])
     expect(fetch).not.toHaveBeenCalled()
   })
@@ -178,30 +242,50 @@ describe('missing-matcher preload runtime diagnostics', () => {
   })
 })
 
-describe('preload management diagnostics', () => {
-  it('saves missing-matcher preload intent with a safe additive diagnostic', async () => {
-    const { engine, agent, store, cwd } = await fixture()
-    const result = await engine.updateConfig({ scope: 'project', preload: { enabled: true, topK: 1 } }, agent)
-    expect(result).toMatchObject({ scope: 'project', matcherConfigured: false, preloadEnabled: true, diagnostics: [{ code: 'preload-matcher-missing' }] })
-    expect((await store.resolve('auto', cwd)).config.preload?.enabled).toBe(true)
-    expect(JSON.stringify(result)).not.toContain(key)
-    expect(fetch).not.toHaveBeenCalled()
-  })
-
-  it('does not add a missing-matcher diagnostic to disabled preload or a configured user matcher', async () => {
-    const { engine, agent } = await fixture()
-    expect(await engine.updateConfig({ preload: { enabled: false, topK: 1 } }, agent)).not.toHaveProperty('diagnostics')
-    expect(await engine.updateConfig({ matcher, preload: { enabled: true, topK: 1 } }, agent)).not.toHaveProperty('diagnostics')
-  })
-})
-
 describe('safe matcher failure outputs', () => {
-  it('keeps keyword-only discovery local and exposes no matcher configuration in the catalog', async () => {
+  it('keeps keyword-only discovery local and exposes no matcher configuration in search or schema results', async () => {
     const { engine, agent } = await fixture()
     const result = await engine.search('fixture_target', 1, agent)
     expect(result).toMatchObject({ mode: 'keyword', matches: [{ name: 'fixture_target' }] })
+    expect(result).not.toHaveProperty('hint')
+    expect(result.matches[0]).not.toHaveProperty('group')
+    expect(await engine.search('unrelated', 1, agent)).toStrictEqual({ matches: [], mode: 'keyword' })
     expect(fetch).not.toHaveBeenCalled()
-    expect(await engine.catalogView(agent)).not.toHaveProperty('matcher')
+    expect(engine.describe('fixture_target', agent)).not.toHaveProperty('matcher')
+  })
+
+  it('never inherits a user matcher through a groups-only project or treats it as a failure', async () => {
+    const { engine, agent, store, cwd, warnings } = await fixture({ matcher, preload: { enabled: true, topK: 1 } })
+    await mkdir(join(cwd, '.dsh'), { recursive: true })
+    const bytes = JSON.stringify({ groups: [{ name: 'old', prefixes: ['fixture_'] }] })
+    await writeFile(store.projectPath(cwd), bytes)
+    expect(await engine.search('old', 1, agent)).toStrictEqual({ mode: 'keyword', matches: [] })
+    const outcome = await engine.search('fixture', 1, agent)
+    expect(outcome).toMatchObject({ mode: 'keyword', matches: [{ name: 'fixture_target' }] })
+    expect(outcome).not.toHaveProperty('hint')
+    expect(warnings).toEqual([])
+    expect(fetch).not.toHaveBeenCalled()
+    expect(await readFile(store.projectPath(cwd), 'utf8')).toBe(bytes)
+  })
+
+  it('uses a valid matcher previously blocked by duplicate groups only on explicit strict PTC search', async () => {
+    const { engine, agent, store, ptc, warnings } = await fixture({}, false, true, { maxSearchLimit: 1 })
+    const groups = ['first', 'second'].map(name => ({ name, tools: ['fixture_target'], prefixes: ['fixture_'] }))
+    const bytes = JSON.stringify({ groups, matcher, preload: { enabled: true, topK: 1 } })
+    await writeFile(store.userPath(), bytes)
+    const remote = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ results: [{ index: 1, relevance_score: 1 }, { index: 0, relevance_score: 0.5 }] }) })
+    vi.stubGlobal('fetch', remote)
+    const initial = await engine.assemble(ptc(), agent)
+    expect(remote).not.toHaveBeenCalled()
+    const outcome = await engine.search('fixture', 20, agent)
+    expect(outcome).toMatchObject({ mode: 'rerank', matches: [{ name: 'fixture_other', score: 1 }] })
+    expect(outcome.matches[0]).not.toHaveProperty('group')
+    expect(JSON.parse(remote.mock.calls[0]![1].body).documents).toEqual(['fixture_target: fixture_target', 'fixture_other: fixture_other'])
+    expect(await engine.assemble(ptc(), agent)).toEqual(initial)
+    expect(remote).toHaveBeenCalledTimes(1)
+    expect(warnings.join('\n')).toContain('preload-disabled-strict-ptc')
+    expect(JSON.stringify({ outcome, warnings, initial })).not.toMatch(/fixture-private-matcher-key|https:|Authorization|\[first\]|\[second\]/)
+    expect(await readFile(store.userPath(), 'utf8')).toBe(bytes)
   })
 
   it.each(['http', 'network', 'json'])('falls back safely after matcher failure (%s)', async failure => {
@@ -216,7 +300,7 @@ describe('safe matcher failure outputs', () => {
     const expected = failure === 'http' ? 'matcher-http-error' : failure === 'network' ? 'matcher-network-error' : 'matcher-invalid-response'
     expect(result.hint).toContain(expected)
     expect(warnings.join('\n')).toContain(expected)
-    expect(JSON.stringify({ result, warnings, catalog: await engine.catalogView(agent) })).not.toMatch(/fixture-private-matcher-key|https:|Authorization|private-cause/)
+    expect(JSON.stringify({ result, warnings, schema: engine.describe('fixture_target', agent) })).not.toMatch(/fixture-private-matcher-key|https:|Authorization|private-cause/)
     expect(engine.warmNamesFor(agent)).toEqual(['fixture_target'])
   })
 
@@ -243,17 +327,16 @@ describe('safe matcher failure outputs', () => {
 })
 
 describe('merged configuration write safety', () => {
-  it.each<UpdateConfigInput>([
-    { scope: 'project', matcher },
-    { scope: 'project', groups: [{ name: 'fixture', tools: ['fixture_target'] }] },
-    { scope: 'project', core: ['fixture_other'] },
-    { scope: 'project', preload: { enabled: true, topK: 1 } },
+  it.each<RuntimeFileConfig>([
+    { matcher },
+    { core: ['fixture_other'] },
+    { preload: { enabled: true, topK: 1 } },
   ])('rejects explicit or implicit matcher copies without changing user bytes or warm state (case %#)', async update => {
     const { store, engine, agent, cwd } = await fixture({ matcher })
     engine.warmTools(agent, ['fixture_other'])
     const before = await store.resolve('user', undefined)
     const bytes = await readFile(store.userPath(), 'utf8')
-    await expect(engine.updateConfig(update, agent)).rejects.toMatchObject({ code: 'project-secret-not-allowed' })
+    await expect(store.write('project', cwd, update.matcher ? update : { ...before.config, ...update })).rejects.toMatchObject({ code: 'project-secret-not-allowed' })
     expect(await readFile(store.userPath(), 'utf8')).toBe(bytes)
     expect((await store.resolve('user', undefined)).config).toBe(before.config)
     expect(engine.warmNamesFor(agent)).toEqual(['fixture_other'])
@@ -269,7 +352,9 @@ describe('merged configuration write safety', () => {
     await engine.assemble(native(), agent)
     expect(fetch).toHaveBeenCalledTimes(1)
     const before = [...engine.warmNamesFor(agent)]
-    await expect(engine.updateConfig({ core: ['fixture_other'] }, agent)).rejects.toMatchObject({ code: 'project-secret-not-allowed' })
+    const selected = await store.resolve('auto', cwd)
+    expect(selected.scope).toBe('project')
+    await expect(store.write('project', cwd, { ...selected.config, core: ['fixture_other'] })).rejects.toMatchObject({ code: 'project-secret-not-allowed' })
     expect(await readFile(store.projectPath(cwd), 'utf8')).toBe(bytes)
     expect(await readFile(store.userPath(), 'utf8')).toBe(userBytes)
     expect(engine.warmNamesFor(agent)).toEqual(before)
@@ -277,31 +362,14 @@ describe('merged configuration write safety', () => {
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 
-  it('rejects duplicate group updates without losing configuration, warm state or preload completion', async () => {
-    const remote = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ results: [{ index: 2, relevance_score: 1 }] }) })
-    vi.stubGlobal('fetch', remote)
-    const { store, engine, agent, native } = await fixture({ matcher, preload: { enabled: true, topK: 1 } })
-    await engine.assemble(native(), agent)
-    const before = await store.resolve('user', undefined)
-    const bytes = await readFile(store.userPath(), 'utf8')
-    const warm = [...engine.warmNamesFor(agent)]
-    await expect(engine.updateConfig({ groups: [{ name: 'a', tools: ['fixture_target'] }, { name: 'b', tools: ['fixture_target'] }] }, agent))
-      .rejects.toMatchObject({ code: 'invalid-groups' })
-    expect(await readFile(store.userPath(), 'utf8')).toBe(bytes)
-    expect((await store.resolve('user', undefined)).config).toBe(before.config)
-    expect(engine.warmNamesFor(agent)).toEqual(warm)
-    await engine.assemble(native(), agent)
-    expect(remote).toHaveBeenCalledTimes(1)
-  })
-
-  it('still saves non-sensitive project settings and reports only non-secret matcher state', async () => {
-    const { store, engine, agent, cwd } = await fixture()
-    const result = await engine.updateConfig({ scope: 'project', groups: [{ name: 'fixture', tools: ['fixture_target'] }], core: ['fixture_other'] }, agent)
-    expect(result).toMatchObject({ scope: 'project', matcherConfigured: false })
-    expect((await store.resolve('auto', cwd)).config.core).toEqual(['fixture_other'])
-    const userResult = await engine.updateConfig({ scope: 'user', matcher }, agent)
-    expect(userResult.matcherConfigured).toBe(true)
-    expect(JSON.stringify(userResult)).not.toContain(key)
-    expect(userResult).not.toHaveProperty('matcher')
+  it('still saves non-sensitive project settings separately from the user matcher', async () => {
+    const { store, cwd } = await fixture({ matcher })
+    await store.write('project', cwd, { core: ['fixture_other'] })
+    const selected = await store.resolve('auto', cwd)
+    expect(selected.scope).toBe('project')
+    expect(selected.config.core).toEqual(['fixture_other'])
+    expect(selected.config).not.toHaveProperty('matcher')
+    expect(await readFile(selected.path, 'utf8')).not.toContain(key)
+    expect((await store.resolve('user', cwd)).config.matcher).toEqual(matcher)
   })
 })

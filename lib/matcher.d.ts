@@ -17,7 +17,7 @@ export interface RerankResponse {
  * and returns `{ results: [{ index, relevance_score }] }`.
  * @param matcher - endpoint/apiKey/model and optional topN.
  * @param query - the search query.
- * @param documents - one text per candidate (name + description + group).
+ * @param documents - one text per candidate (name + description).
  * @param timeoutMs - abort deadline for the request.
  * @returns hits sorted by relevance score, highest first.
  */

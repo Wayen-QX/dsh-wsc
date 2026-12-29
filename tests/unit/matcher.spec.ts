@@ -5,9 +5,9 @@ import type { CatalogEntry, RerankMatcherConfig } from '../../src/types.ts'
 const MATCHER: RerankMatcherConfig = { endpoint: 'https://example.test/rerank', apiKey: 'sk-test', model: 'reranker', topN: 5 }
 
 const entries: CatalogEntry[] = [
-  { name: 'git_status', description: 'shows git status', parameters: { type: 'object', properties: {} }, group: 'git' },
-  { name: 'web_search', description: 'searches the web', parameters: { type: 'object', properties: {} }, group: 'web' },
-  { name: 'send_mail', description: 'sends an email', parameters: { type: 'object', properties: {} }, group: undefined },
+  { name: 'git_status', description: 'shows git status', parameters: { type: 'object', properties: {} } },
+  { name: 'web_search', description: 'searches the web', parameters: { type: 'object', properties: {} } },
+  { name: 'send_mail', description: 'sends an email', parameters: { type: 'object', properties: {} }, source: { kind: 'plugin', id: 'fixture', confidence: 'verified' } },
 ]
 
 afterEach(() => {
@@ -121,7 +121,12 @@ describe('searchCatalog', () => {
     }))
     const matches = await searchCatalog(MATCHER, 'send mail', entries, 2, 5000)
     expect(matches).toHaveLength(2)
-    expect(matches[0]).toMatchObject({ name: 'send_mail', group: undefined, score: 0.95 })
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0]![1]?.body))).toStrictEqual({
+      model: 'reranker', query: 'send mail', top_n: 5,
+      documents: ['git_status: shows git status', 'web_search: searches the web', 'send_mail: sends an email'],
+    })
+    for (const match of matches) expect(match).not.toHaveProperty('group')
+    expect(matches[0]).toStrictEqual({ name: 'send_mail', description: 'sends an email', source: entries[2]!.source, score: 0.95 })
     expect(matches[1]).toMatchObject({ name: 'web_search', score: 0.8 })
   })
 
@@ -131,6 +136,13 @@ describe('searchCatalog', () => {
 })
 
 describe('keywordSearch', () => {
+  it('keeps registration order for ties, including similar MCP names, and returns only search fields', () => {
+    const rows = ['mcp__z__lookup', 'mcp__a__lookup', 'mcp__a__lookup_id'].map(name => ({ ...entries[2]!, name, description: 'ephemeris' }))
+    expect(keywordSearch('ephemeris', rows, 2)).toStrictEqual(rows.slice(0, 2).map(({ name, description, source }) => ({ name, description, score: 1, source })))
+    expect(keywordSearch('mcp__a__lookup', rows, 1)[0]?.name).toBe('mcp__a__lookup')
+    expect(keywordSearch('fixture', rows, 2)).toEqual([])
+  })
+
   it('ranks exact name matches above name substrings and descriptions', () => {
     const matches = keywordSearch('git_status', entries, 10)
     expect(matches[0]?.name).toBe('git_status')

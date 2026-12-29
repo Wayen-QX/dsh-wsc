@@ -1,5 +1,12 @@
 # 更新日志 / Changelog
 
+## 未发布 / Unreleased
+
+- **不兼容变更**：移除 `dsh-wsc-setup`、`tool_slimmer_catalog`、`tool_slimmer_update_config` 和搜索结果的 `group`。默认使用本地关键词检索；需要语义检索时手动编辑用户级 `dsh-wsc.json`，不要在对话中提交密钥。
+- 忽略旧运行时 `groups`，不改写文件。升级前请在本地检查所选文件：曾因分组错误失效的 matcher 等合法设置可能恢复生效。按需清单按名称平铺，依预算展示名称和描述、仅名称或总数与发现指引。Web 来源分块与存储格式不变。
+- **Breaking:** Removed `dsh-wsc-setup`, `tool_slimmer_catalog`, `tool_slimmer_update_config` and `group` in search results. Local keyword search is the default. For semantic search edit the user-level `dsh-wsc.json` manually; never share keys in chat.
+- Runtime `groups` are ignored without rewriting files. Review the selected file locally before upgrading: valid settings such as a matcher previously blocked by invalid groups can take effect again. The flat, name-sorted listing falls back from descriptions to names to a count and discovery instructions. Web source blocks and storage formats are unchanged.
+
 ## 0.1.1 — 2026-12-18
 
 ### 修复

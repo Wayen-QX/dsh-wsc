@@ -4,14 +4,8 @@ import type { ToolSchema } from '@deepseek-ai/dsh-llm';
 import type { PromptPresentation } from '@deepseek-ai/dsh-system-prompt';
 import type { ResolvedToolSet } from '@deepseek-ai/dsh-tools';
 import { RuntimeConfigStore } from './config.ts';
-import type { CatalogSource, CatalogView, SearchOutcome, ToolSearchConfig, UpdateConfigInput, UpdateConfigResult } from './types.ts';
+import type { CatalogSource, SearchOutcome, ToolSearchConfig } from './types.ts';
 import type { AgentWorkspaceLike } from './config-store.ts';
-/**
- * The dsh-wsc engine: resolves runtime config, computes the slimmed
- * model-visible tool surface per assembly, serves the bridge and setup tools,
- * and maintains the per-session warm set that dynamically injects discovered
- * tools back into the visible context. One instance per plugin load.
- */
 type AssemblySurface = PromptPresentation & {
     tools?: ToolSchema[];
 };
@@ -51,8 +45,7 @@ export declare class ToolSearchEngine {
     /**
      * Search the deferred catalog. Uses the configured rerank matcher when
      * present; falls back to keyword matching when absent or on rerank failure,
-     * so `tool_search` never dead-ends. Also warms the matched tools into the
-     * session's visible set (dynamic injection).
+     * so `tool_search` never dead-ends. Record matches in the Session warm set.
      * @param query - the model's search query.
      * @param limit - requested result count (clamped to config bounds).
      * @param scope - the calling agent.
@@ -72,18 +65,9 @@ export declare class ToolSearchEngine {
         description: string;
         parameters: ToolSchema['parameters'];
     } | undefined;
-    /** The grouped catalog view the setup skill reads to propose grouping. */
-    catalogView(scope: object | undefined, toolSet?: ResolvedToolSet): Promise<CatalogView>;
     /**
-     * Validate and persist a runtime config update, then drop stale caches.
-     * @param input - groups/matcher/preload/core changes and the target scope.
-     * @param scope - the calling agent (drives the default scope and workspace).
-     * @returns the written path, effective scope, and a summary for the model.
-     */
-    updateConfig(input: UpdateConfigInput, scope: object | undefined): Promise<UpdateConfigResult>;
-    /**
-     * Add tools to a session's warm set, LRU-bounded by `maxWarmTools`. Warm
-     * tools are injected into the visible context on subsequent assemblies.
+     * Add tools to a session's warm set, LRU-bounded by `maxWarmTools`. Strict PTC
+     * uses this state for observation only, never for declaration changes.
      * @param agent - the owning agent (warmth is per session).
      * @param names - tool names to warm.
      */

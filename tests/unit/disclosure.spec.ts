@@ -3,7 +3,7 @@ import { applyDisclosure, budgetFor, computeDisclosure, computeTier, MANIFEST_CO
 import type { CatalogEntry } from '../../src/types.ts'
 
 function entry(name: string, description: string): CatalogEntry {
-  return { name, description, parameters: { type: 'object', properties: {} }, group: undefined }
+  return { name, description, parameters: { type: 'object', properties: {} } }
 }
 
 function tierInput(overrides: Partial<Parameters<typeof computeTier>[0]> = {}) {
@@ -56,6 +56,7 @@ describe('computeTier', () => {
 })
 
 describe('computeDisclosure', () => {
+  const policy = { budget: 200, minCatalogSize: 0, forced: false }
   const entries = [
     entry('core_tool', 'core'),
     entry('tail_one', 'first tail tool'),
@@ -65,20 +66,27 @@ describe('computeDisclosure', () => {
   const bridges = new Set<string>(['tool_search', 'tool_describe'])
 
   it('returns every schema unchanged at tier 0', () => {
-    const result = computeDisclosure(entries, eager, bridges, 0)
+    const result = computeDisclosure(entries, eager, bridges, { ...policy, minCatalogSize: entries.length })
     expect(result.tools.map(tool => tool.name)).toEqual(['core_tool', 'tail_one', 'tail_two'])
     expect(result.manifest).toBe('')
   })
 
+  it('keeps empty and all-eager catalogs direct even when forced', () => {
+    for (const catalog of [[], entries.slice(0, 1)]) {
+      const result = computeDisclosure(catalog, eager, bridges, { ...policy, forced: true })
+      expect(result).toStrictEqual({ tier: 0, tools: catalog, manifest: '' })
+    }
+  })
+
   it('keeps eager tools and bridges at tier 1 with a framed manifest', () => {
-    const result = computeDisclosure(entries, eager, bridges, 1)
+    const result = computeDisclosure(entries, eager, bridges, policy)
     expect(result.tools.map(tool => tool.name)).toEqual(['core_tool', 'tool_search', 'tool_describe'])
     expect(result.manifest).toContain(MANIFEST_HEADER)
     expect(result.manifest).toContain('tail_one: first tail tool')
   })
 
   it('includes missing bridges with fallback descriptions', () => {
-    const result = computeDisclosure([entry('core_tool', 'core')], eager, bridges, 1)
+    const result = computeDisclosure([entry('core_tool', 'core'), entry('tail', 'deferred')], eager, bridges, policy)
     const names = result.tools.map(tool => tool.name)
     expect(names).toEqual(['core_tool', 'tool_search', 'tool_describe'])
     expect(result.tools.find(tool => tool.name === 'tool_search')?.description).toContain('Search')
@@ -96,9 +104,9 @@ describe('applyDisclosure', () => {
     const out = applyDisclosure(assembly, {
       tier: 1,
       tools: [{ name: 'tool_search', description: 'd', parameters: { type: 'object', properties: {} } }],
-      manifest: `${MANIFEST_HEADER}\n\n## git\n- git_status`,
+      manifest: `${MANIFEST_HEADER}\n\n- git_status`,
     })
     expect(out.tools.map(tool => tool.name)).toEqual(['tool_search'])
-    expect(out.contexts).toEqual([{ name: MANIFEST_CONTEXT, text: `${MANIFEST_HEADER}\n\n## git\n- git_status` }])
+    expect(out.contexts).toEqual([{ name: MANIFEST_CONTEXT, text: `${MANIFEST_HEADER}\n\n- git_status` }])
   })
 })

@@ -42,11 +42,19 @@ describe('discovery error output boundaries', () => {
     expect(await call('tool_describe', { name: 'fixture-private-key' })).toBe(JSON.stringify({ error: 'unknown tool' }))
   })
 
+  it('preserves a safe diagnostic on keyword fallback after a matcher failure', async () => {
+    const { search, call } = fixture()
+    const outcome = { matches: [], mode: 'keyword', hint: 'matcher-timeout: Rerank request timed out.' }
+    search.mockResolvedValue(outcome)
+    expect(JSON.parse(String(await call('tool_search', { query: 'fixture' })))).toStrictEqual(outcome)
+  })
+
   it('keeps normal result schemas, warming, and registration cleanup intact', async () => {
     const { search, describe, warm, call, dispose, definitions } = fixture()
+    expect([...definitions.keys()]).toEqual(['tool_search', 'tool_describe'])
     const match = { name: 'fixture', description: 'Fixture', score: 1 }
-    search.mockResolvedValue({ matches: [match], mode: 'keyword', hint: 'No matcher configured' })
-    expect(JSON.parse(String(await call('tool_search', { query: 'fixture' })))).toEqual({ matches: [match], mode: 'keyword', hint: 'No matcher configured' })
+    search.mockResolvedValue({ matches: [match], mode: 'keyword' })
+    expect(JSON.parse(String(await call('tool_search', { query: 'fixture' })))).toEqual({ matches: [match], mode: 'keyword' })
     describe.mockReturnValue({ name: 'fixture', description: 'Fixture', parameters: {} })
     expect(JSON.parse(String(await call('tool_describe', { name: 'fixture' })))).toMatchObject({ name: 'fixture', parameters: {} })
     expect(warm).toHaveBeenCalledTimes(2)

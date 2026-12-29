@@ -1,14 +1,12 @@
 /** Public diagnostics are constructed from constants, never from caught text. */
 const messages = Object.freeze({
   'project-secret-not-allowed': 'Project configuration cannot store a matcher API key; no configuration was written.',
-  'invalid-groups': 'Invalid tool groups; check group names and explicit tool membership.',
   'invalid-runtime-config': 'Invalid runtime configuration; check the configuration fields.',
-  'invalid-update': 'Invalid configuration update; check the declared fields.',
+  'runtime-error': 'Runtime operation failed.',
   'config-read-failed': 'Runtime configuration could not be read.',
   'config-write-failed': 'Runtime configuration could not be written.',
   'tool-search-failed': 'Tool search could not be completed.',
   'tool-describe-failed': 'Tool description could not be read.',
-  'tool-catalog-failed': 'Tool catalog could not be read.',
   'matcher-http-error': 'Rerank service returned an unsuccessful HTTP status.',
   'matcher-timeout': 'Rerank request timed out.',
   'matcher-network-error': 'Rerank service could not be reached.',
@@ -30,7 +28,7 @@ export interface RuntimeDiagnostic {
 const diagnostics = new WeakMap<object, Readonly<RuntimeDiagnostic>>()
 
 function makeDiagnostic(code: SafeErrorCode, status?: number): Readonly<RuntimeDiagnostic> {
-  const safeCode = typeof code === 'string' && Object.hasOwn(messages, code) ? code : 'invalid-update'
+  const safeCode = typeof code === 'string' && Object.hasOwn(messages, code) ? code : 'runtime-error'
   return Object.freeze({
     code: safeCode,
     message: messages[safeCode],

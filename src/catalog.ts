@@ -1,10 +1,13 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolSchema } from '@deepseek-ai/dsh-llm'
 import type { ToolDefinition, ToolsService } from '@deepseek-ai/dsh-tools'
-import { UNKNOWN_CATALOG_SOURCE, type CatalogEntry, type CatalogSource, type CatalogView, type ToolGroupSpec } from './types.ts'
-import { groupFor } from './groups.ts'
+import { UNKNOWN_CATALOG_SOURCE, type CatalogEntry, type CatalogSource } from './types.ts'
 
-export type ProfileToolCatalogRow = Pick<CatalogView['tools'][number], 'name' | 'description' | 'source'>
+export interface ProfileToolCatalogRow {
+  readonly name: string
+  readonly description: string
+  readonly source: CatalogSource
+}
 
 const ownDefinitions = new WeakSet<ToolDefinition>()
 const wscSource = { kind: 'plugin', id: 'dsh-wsc', label: 'dsh-wsc', confidence: 'verified' } as const satisfies CatalogSource
@@ -25,7 +28,7 @@ export function catalogSourceOf(
   return ownDefinitions.has(definition) ? wscSource : sourceOf?.(definition.name) ?? UNKNOWN_CATALOG_SOURCE
 }
 
-/** One setup-facing row, with the same source rules as the Web catalog. */
+/** One Web catalog row with verified or explicitly unknown source. */
 export function catalogRow(
   definition: ToolDefinition,
   sourceOf?: (toolName: string) => CatalogSource | undefined,
@@ -91,21 +94,19 @@ export function estimateTokens(text: string): number {
 }
 
 /**
- * Snapshot the model-visible tool catalog as group-annotated rows.
+ * Snapshot the model-visible tool catalog in admission order.
  * @param schemas - the registry's visible schemas (`ctx.tools.schemas(scope)`).
- * @param groups - the configured groups used to annotate each tool.
+ * @param sourceOf - verified attribution, independent of disclosure.
  * @returns catalog rows in schema order.
  */
 export function snapshotCatalog(
   schemas: readonly ToolSchema[],
-  groups: readonly ToolGroupSpec[],
   sourceOf?: (toolName: string) => CatalogSource | undefined,
 ): CatalogEntry[] {
   return schemas.map(schema => ({
     name: schema.name,
     description: schema.description ?? '',
     parameters: schema.parameters,
-    group: groupFor(schema.name, groups),
     source: sourceOf?.(schema.name) ?? UNKNOWN_CATALOG_SOURCE,
   }))
 }
@@ -120,37 +121,4 @@ export function describeTool(entries: readonly CatalogEntry[], name: string): { 
   const entry = entries.find(candidate => candidate.name === name)
   if (entry === undefined) return undefined
   return { name: entry.name, description: entry.description, parameters: entry.parameters }
-}
-
-/**
- * Build the setup-facing catalog view: per-group counts plus every tool row,
- * annotated with whether each tool is currently deferred (folded behind the
- * bridge) so the setup skill and the model can tell registry from visibility.
- * @param entries - the catalog snapshot.
- * @param deferredNames - tool names currently folded; omitted marks none.
- * @param loadedNames - tool names already warmed for the current Agent.
- * @returns the grouped view the setup skill reads.
- */
-export function buildCatalogView(
-  entries: readonly CatalogEntry[],
-  deferredNames?: ReadonlySet<string>,
-  loadedNames?: ReadonlySet<string>,
-): CatalogView {
-  const counts = new Map<string, number>()
-  for (const entry of entries) {
-    const key = entry.group ?? 'ungrouped'
-    counts.set(key, (counts.get(key) ?? 0) + 1)
-  }
-  return {
-    count: entries.length,
-    groups: [...counts.entries()].map(([name, count]) => ({ name, count })),
-    tools: entries.map(entry => ({
-      name: entry.name,
-      description: entry.description,
-      group: entry.group ?? null,
-      deferred: deferredNames?.has(entry.name) ?? false,
-      loaded: loadedNames?.has(entry.name) ?? false,
-      source: entry.source ?? UNKNOWN_CATALOG_SOURCE,
-    })),
-  }
 }

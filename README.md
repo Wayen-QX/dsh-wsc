@@ -25,7 +25,7 @@
 
 | 想做什么 | 可以怎样做 |
 | --- | --- |
-| 在 PTC 会话中缩小首轮工具声明 | 首轮只声明 `tool_search`、`tool_describe` 和工具清单；发现后的业务工具按 `tool_describe` 返回的 schema 在后续步骤调用，不重复改写系统提示词。 |
+| 在 PTC 会话中缩小首轮工具声明并保持提示词稳定 | 首轮 SDK 只声明 `tool_search`、`tool_describe` 和显式常驻工具，另附按需清单；发现后的业务工具按 `tool_describe` 返回的 schema 在后续步骤调用，不重复改写系统提示词或工具清单，避免会话历史反复堆叠上下文。 |
 | 让每个项目使用自己的工具策略 | 工具按来源分块，支持整块切换「按需 / 常驻」；策略按规范目录前缀继承，并显示生效层。 |
 | 为新会话准备统一默认值 | 在 Profile 或工作区层设置模型、推理强度、Agent Preset 与权限模式。 |
 | 集中管理 Skills | 浏览用户、全部已登记工作区、系统内置、预设和插件技能；查看或编辑文件、导入导出、打标签、禁用或复制。 |
@@ -75,7 +75,7 @@ dsh plugin --profile <profile> add ./dsh-wsc-0.1.1.tgz
 
 ## 按需暴露只适用于 PTC 预设
 
-在线实测（DSH 0.2.2-rc.5，`deepseek-flash`）：
+历史在线实测（非本次变更的验收结果；DSH 0.2.2-rc.5，`deepseek-flash`）：
 
 | 会话 | 首轮业务工具声明 | 首轮上下文 |
 | --- | --- | --- |
@@ -87,7 +87,24 @@ dsh plugin --profile <profile> add ./dsh-wsc-0.1.1.tgz
 
 原因在宿主接缝：`system-prompt/assemble` 拿到的装配对象不含 `tools`，宿主在这个钩子之后才回填 provider 的工具表，因此 WSC 对 Native 工具声明的改写会被丢弃。**当前版本的标准（Native）会话无法减少工具暴露**；需要控制声明 token 时请选择 PTC 预设。
 
-PTC SDK 冷启动只声明 `tool_search`、`tool_describe` 和受预算约束的清单。`tool_search` 或 `tool_describe` 命中的工具会进入当前 Session 的 warm 集（受 `maxWarmTools` 限制），但不会再次改写 `tools:sdk` 或工具清单：DSH 会把变化的系统提示词和运行上下文追加进会话历史，重复声明会堆叠上下文。模型使用 `tool_describe` 返回的完整 schema，在后续安全步骤通过 `run_code` 的 `tools.<name>` 调用已发现工具。业务工具调用仍经过宿主的审批、守卫和会话事件；按需显示不是权限控制。
+严格 PTC 冷启动时，SDK 只声明准入的 `tool_search`、`tool_describe` 和显式常驻工具。按需工具另列在 `dsh-wsc:catalog`，只介绍用途，不包含参数。例如：
+
+```text
+- git_status: Show repository status
+- mcp__maps__lookup: Find a place by name
+```
+
+清单按真实名称区分大小写排序，描述只折叠换行，不截断或生成摘要。列表正文的估算预算是 `min(thresholdPct / 100 × contextWindow, listingMaxTokens)`，不包括固定发现指引，也不是整个请求的 token 上限。恰好容纳时保留该格式；超限时先只列全部名称，再退为总数（如 `2 deferred tools`）和搜索、描述指引，不展开完整声明。关闭披露或没有按需工具时不附加清单。
+
+完整参数可作为 `tool_describe` 的工具结果进入会话上下文，不会写回系统提示词。`tool_search` 或 `tool_describe` 命中的工具会进入当前 Session 的 warm 集（受 `maxWarmTools` 限制），但不会再次改写 `tools:sdk` 或工具清单：DSH 会把变化的系统提示词和运行上下文追加进会话历史，重复声明会堆叠上下文。模型使用 `tool_describe` 返回的完整 schema，在后续安全步骤通过 `run_code` 的 `tools.<name>` 调用已发现工具。业务工具调用仍经过宿主的审批、守卫和会话事件；按需显示不是权限控制。
+
+### 发现工具不回写提示词，即工具热插拔，用完就去除，不进入上下文
+
+在严格 PTC 中，WSC 有意不为“已发现”的工具追加 `tools:sdk` 声明或修改工具清单。warm 记录只用于加载状态展示和会话状态观察，不参与严格 PTC 的声明计算：在工具目录、常驻策略等前提不变时，后续安全步骤的 `tools:sdk` 与 `dsh-wsc:catalog` 清单保持不变。这样 DSH 不会因为每次发现工具就把新的系统提示词快照和运行上下文追加进会话历史，长会话不会因反复“加载工具”而累积多份完整声明，也避免反复改写请求开头的提示词，有利于保持前缀稳定。保证初始加载的上下文稳定最小占用。
+
+这不会削弱工具的运行时调用能力：DSH 的 PTC 执行器在执行 `run_code` 时按宿主注册表和当前准入集合生成 `tools.<name>` 绑定；模型从 `tool_describe` 的结果获得一次完整 schema，之后即可在 `run_code` 中调用。工具调用仍经过宿主的审批、守卫和会话事件。若历史压缩使 `tool_describe` 的结果不再可见，模型重新搜索或描述即可，无需把工具声明永久写回系统提示词。
+
+![alt text](./docs/figures/PTC模式下实际消耗.png)
 
 ## 工作区控制
 
@@ -141,14 +158,9 @@ Skills 标签提供设置分区与工作区对话框共用的管理页：
 
 ## Agent 可以做什么
 
-插件提供两个按需搜索桥工具、两个配置工具，以及 `dsh-wsc-setup` 技能。
+WSC 独占发现桥时只注册 `tool_search` 和 `tool_describe`。知道工具名可直接请求描述；不确定时先搜索。已有兼容搜索桥时，默认共存模式保留 Web 管理入口，不重复注册或接管搜索。
 
-| 用途 | 工具 |
-| --- | --- |
-| 搜索和描述业务工具 | `tool_search`、`tool_describe` |
-| 读取完整工具目录、写入工具分组 / 重排 / preload 配置 | `tool_slimmer_catalog`、`tool_slimmer_update_config` |
-
-`dsh-wsc-setup` 会先读取完整工具目录，提出分组方案，确认写入用户级还是项目级配置后再调用配置工具。工具分组用于工具清单与检索结果分组，不等同于 Web 工具页的按需 / 常驻策略。技能文件管理只在 Web 面板中提供，没有模型侧管理工具。
+**升级注意：** 已移除 `dsh-wsc-setup`、`tool_slimmer_catalog`、`tool_slimmer_update_config` 和检索结果的 `group` 字段。默认使用本地关键词检索，无需配置。用户可在本地手动配置 matcher；工具来源与策略、Skill 文件仍由 Web 面板管理，宿主的 Skill 调用不变。
 
 ## 配置
 
@@ -160,7 +172,7 @@ Skills 标签提供设置分区与工作区对话框共用的管理页：
 | --- | --- | --- |
 | `enabled` | `on` | `auto` / `on` / `off`；`off` 关闭 WSC 的声明改写 |
 | `strictPtcOnDemand` | `auto` | 是否在严格 PTC 步骤启用；`auto` 跟随严格 PTC executor |
-| `minCatalogSize` | `0` | 目录小于该规模时保持完整声明；本 bundle 关闭了该阈值 |
+| `minCatalogSize` | `0` | 非强制路径的准入工具总数不超过此值时保留完整声明；严格 PTC 或 `on` 不受此限 |
 | `thresholdPct` | `5` | 清单预算占上下文窗口的比例 |
 | `listingMaxTokens` | `4000` | 清单预算上限 |
 | `contextWindow` | `128000` | 用于计算预算的上下文窗口 |
@@ -173,17 +185,18 @@ Skills 标签提供设置分区与工作区对话框共用的管理页：
 
 ### 运行时配置
 
-工具分组、重排 matcher、可选 preload 和额外常驻工具保存在：
+重排 matcher、可选 preload 和额外常驻工具保存在：
 
 - 用户级：`~/.dsh/dsh-wsc.json`
 - 项目级：`<workspace>/.dsh/dsh-wsc.json`
 
-用户级路径随 `DSH_HOME` 变化，默认是 `~/.dsh`。文件由 `dsh-wsc-setup` 或 `tool_slimmer_update_config` 写入，也可以手动编辑。`configScope` 决定读取哪一层：`user` 只读用户级；`auto` 优先项目级；`project` 只读项目级，缺失时回落到用户级。
+用户级路径随 `DSH_HOME` 变化（默认 `~/.dsh`）。需要语义检索时，在本地手动编辑用户级文件，用实际值替换示例中的占位符。密钥以明文保存，不要粘贴到对话或提交到项目。WSC 的配置存储层会在写入前拒绝任何带 `matcher.apiKey` 的项目配置，包括间接复制的密钥。历史项目 matcher 仍可读取，不会自动迁移或清理。
 
-- 不配置 matcher 时使用本地关键词匹配。
-- 配置 matcher 后，`tool_search` 会把查询和候选工具的名称、描述、分组发送到配置的 `endpoint`（OpenAI 兼容 rerank 服务）。
-- 在允许 preload 的非严格路径上，最近可用的用户文本块也会发送到该服务；严格 PTC 始终跳过 preload。
-- 项目级配置禁止包含明文 `matcher.apiKey`，保存会被拒绝且原文件不变。用户级配置中的 key 以明文保存，不是加密凭据库。不要把真实凭据粘贴到对话里。
+`configScope` 选择**整份文件**：本 bundle 默认 `user`，只读用户级；`auto` 和 `project` 优先采用当前工作区有效的项目文件，不可用时回落到用户级。仅含旧 `groups` 的项目文件仍是有效空配置，不合并用户 matcher。旧分组不再解析或校验，不写回、不转为来源或常驻策略。**升级前请在本地检查所选文件**：过去因分组错误被拒绝的文件中，合法的 matcher、preload 或 core 现在可能重新生效。
+
+- 无 matcher 时，`tool_search({ query: "git_status" })` 在本地匹配精确名称、名称或描述关键词，返回 `mode: "keyword"`，可为空，不发起请求。
+- 配置 matcher 后，搜索将查询和候选文档（如 `git_status: Show repository status`，无来源或分组前缀）发送到配置的兼容 rerank 服务。超时、网络、HTTP 或响应格式错误时回落到关键词检索，只提示安全的失败类别。
+- 仅在允许预热的非严格路径启用 preload 且已配置 matcher 时，预热还会发送最近可用的用户文本块；严格 PTC 始终跳过 preload。
 
 <details>
 <summary>运行时配置示例</summary>
@@ -192,10 +205,6 @@ Skills 标签提供设置分区与工作区对话框共用的管理页：
 {
   "version": 1,
   "scope": "user",
-  "groups": [
-    { "name": "git", "prefixes": ["git_"] },
-    { "name": "web", "tools": ["web_search", "web_fetch"] }
-  ],
   "matcher": {
     "endpoint": "https://example.com/v1/rerank",
     "apiKey": "<API key>",
@@ -208,7 +217,7 @@ Skills 标签提供设置分区与工作区对话框共用的管理页：
 
 </details>
 
-这里的 `groups` 只影响工具清单与检索分组；Web 工具页的按需 / 常驻策略保存在 WSC 的 storage domain，不由这个 JSON 控制。
+Web 工具页的按需 / 常驻策略保存在 WSC 的 storage domain，不由这个 JSON 控制。
 
 ## 运行与维护
 

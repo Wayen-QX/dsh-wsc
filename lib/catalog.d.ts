@@ -1,12 +1,16 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { ToolSchema } from '@deepseek-ai/dsh-llm';
 import type { ToolDefinition, ToolsService } from '@deepseek-ai/dsh-tools';
-import { type CatalogEntry, type CatalogSource, type CatalogView, type ToolGroupSpec } from './types.ts';
-export type ProfileToolCatalogRow = Pick<CatalogView['tools'][number], 'name' | 'description' | 'source'>;
+import { type CatalogEntry, type CatalogSource } from './types.ts';
+export interface ProfileToolCatalogRow {
+    readonly name: string;
+    readonly description: string;
+    readonly source: CatalogSource;
+}
 export declare function registerWscTool(ctx: Context, definition: ToolDefinition): () => void;
 /** Read the global registry, not an assembled request or a session's warm set. */
 export declare function catalogSourceOf(definition: ToolDefinition, sourceOf?: (toolName: string) => CatalogSource | undefined): CatalogSource;
-/** One setup-facing row, with the same source rules as the Web catalog. */
+/** One Web catalog row with verified or explicitly unknown source. */
 export declare function catalogRow(definition: ToolDefinition, sourceOf?: (toolName: string) => CatalogSource | undefined): ProfileToolCatalogRow;
 export declare function profileToolCatalog(tools: Pick<ToolsService, 'definitions'>, sourceOf?: (toolName: string) => CatalogSource | undefined): ProfileToolCatalogRow[];
 /**
@@ -29,12 +33,12 @@ export declare function unionToolCatalog(tools: Pick<ToolsService, 'definitions'
  */
 export declare function estimateTokens(text: string): number;
 /**
- * Snapshot the model-visible tool catalog as group-annotated rows.
+ * Snapshot the model-visible tool catalog in admission order.
  * @param schemas - the registry's visible schemas (`ctx.tools.schemas(scope)`).
- * @param groups - the configured groups used to annotate each tool.
+ * @param sourceOf - verified attribution, independent of disclosure.
  * @returns catalog rows in schema order.
  */
-export declare function snapshotCatalog(schemas: readonly ToolSchema[], groups: readonly ToolGroupSpec[], sourceOf?: (toolName: string) => CatalogSource | undefined): CatalogEntry[];
+export declare function snapshotCatalog(schemas: readonly ToolSchema[], sourceOf?: (toolName: string) => CatalogSource | undefined): CatalogEntry[];
 /**
  * Resolve the full schema for one catalog tool.
  * @param entries - the catalog snapshot.
@@ -46,14 +50,4 @@ export declare function describeTool(entries: readonly CatalogEntry[], name: str
     description: string;
     parameters: ToolSchema['parameters'];
 } | undefined;
-/**
- * Build the setup-facing catalog view: per-group counts plus every tool row,
- * annotated with whether each tool is currently deferred (folded behind the
- * bridge) so the setup skill and the model can tell registry from visibility.
- * @param entries - the catalog snapshot.
- * @param deferredNames - tool names currently folded; omitted marks none.
- * @param loadedNames - tool names already warmed for the current Agent.
- * @returns the grouped view the setup skill reads.
- */
-export declare function buildCatalogView(entries: readonly CatalogEntry[], deferredNames?: ReadonlySet<string>, loadedNames?: ReadonlySet<string>): CatalogView;
 //# sourceMappingURL=catalog.d.ts.map

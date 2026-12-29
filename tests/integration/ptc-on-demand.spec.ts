@@ -41,6 +41,7 @@ class FixtureRuntime extends PtcRuntime {
     try {
       if (spec.program === 'search-fixture') return { logs: [], value: await tools!.tool_search!({ query: target, limit: 1 }) }
       if (spec.program === 'describe-fixture') return { logs: [], value: await tools!.tool_describe!({ name: target }) }
+      if (spec.program === 'describe-other') return { logs: [], value: await tools!.tool_describe!({ name: bystander }) }
       if (spec.program === 'call-fixture') return { logs: [], value: await tools![target]!({}) }
       if (spec.program === 'search-unadmitted') return { logs: [], value: await tools!.tool_search!({ query: unadmitted, limit: 1 }) }
       if (spec.program === 'describe-unadmitted') return { logs: [], value: await tools!.tool_describe!({ name: unadmitted }) }
@@ -56,7 +57,7 @@ function fixtureDefinition(name: string, execute = vi.fn(async () => 'fixture ou
 }
 
 async function withWsc(
-  test: (root: Context, invokeTool: ReturnType<typeof vi.fn>, store: WorkspaceConfigStore) => Promise<void>,
+  test: (root: Context, invokeTool: ReturnType<typeof vi.fn>, store: WorkspaceConfigStore, engine: ReturnType<typeof wsc.apply>) => Promise<void>,
   mode: 'ptc' | 'native' = 'ptc',
   configOverrides: Partial<ToolSearchConfig> = {},
 ) {
@@ -75,13 +76,19 @@ async function withWsc(
     ctx.provide('storageDomain', { open: async () => domain } as never)
   })
   const executor = mode === 'ptc' ? root.plugin(ptcExecutor, ptcExecutor.Config({})) : root.plugin(nativeExecutor)
-  const plugin = root.plugin(wsc, wsc.Config({ ...config, ...configOverrides }))
+  let engine!: ReturnType<typeof wsc.apply>
+  const plugin = root.plugin({
+    name: wsc.name, inject: wsc.inject,
+    apply(ctx: Context) {
+      engine = wsc.apply(ctx, wsc.Config({ ...config, ...configOverrides }))
+    },
+  })
   try {
     await Promise.all([prompt, tools, skills, runtime, services, executor, plugin].map(fiber => fiber.await()))
     root.tools.register(fixtureDefinition(target, invokeTool))
     for (const name of [bystander, 'todo_write', 'skill']) root.tools.register(fixtureDefinition(name))
     root.tools.register(fixtureDefinition(unadmitted), { when: () => false })
-    await test(root, invokeTool, new WorkspaceConfigStore(domain))
+    await test(root, invokeTool, new WorkspaceConfigStore(domain), engine)
   } finally {
     try {
       for (const fiber of [plugin, executor, services, runtime, skills, tools, prompt]) await fiber.dispose()
@@ -94,11 +101,12 @@ async function withWsc(
 const sdkText = (assembly: Awaited<ReturnType<SystemPrompt['assemble']>>) => assembly.sections.find(section => section.name === 'tools:sdk')?.text
 
 it('keeps only discovery declarations at cold start and uses the real guarded PTC pipeline after discovery', async () => {
-  await withWsc(async (root, invokeTool) => {
-    const agent = { ctx: root, session: { id: 'fixture-agent', header: {}, append: vi.fn() } } as unknown as Agent
+  await withWsc(async (root, invokeTool, _store, engine) => {
+    const first = { ctx: root, session: { id: 'fixture-agent', header: {}, append: vi.fn() } } as unknown as Agent
     const signal = new AbortController().signal
     let id = 0
-    const step = async (program?: string) => {
+    const second = { ...first, session: { ...first.session, id: 'fixture-second' } } as unknown as Agent
+    const step = async (program?: string, agent = first) => {
       const toolSet = await root.tools.resolve({ agent, modelSelection: selection, signal })
       try {
         const assembly = await root.systemPrompt.assemble({ scope: agent, modelSelection: selection, signal, toolSet })
@@ -124,6 +132,13 @@ it('keeps only discovery declarations at cold start and uses the real guarded PT
       expect(initialSdk, name).not.toContain(`${name}:`)
     }
     expect(initialManifest).toContain(target)
+    expect(initialManifest).not.toMatch(/## |ungrouped|tool_slimmer_/)
+    for (const name of ['tool_slimmer_catalog', 'tool_slimmer_update_config']) expect(root.tools.get(name)).toBeUndefined()
+    const expectStable = (assembly: typeof initial) => {
+      expect(assembly.tools.map(tool => tool.name)).toEqual(['run_code'])
+      expect(sdkText(assembly)).toBe(initialSdk)
+      expect(assembly.contexts.filter(context => context.name === MANIFEST_CONTEXT)).toEqual([{ name: MANIFEST_CONTEXT, text: initialManifest }])
+    }
     expect(root.tools.get('tool_call')).toBeUndefined()
     expect(JSON.stringify(initial)).not.toContain(unadmitted)
     const hiddenSearch = (await step('search-unadmitted')).result
@@ -132,10 +147,30 @@ it('keeps only discovery declarations at cold start and uses the real guarded PT
     const hiddenDescribe = (await step('describe-unadmitted')).result
     expect(hiddenDescribe).toMatchObject({ isError: false })
     expect(JSON.stringify(hiddenDescribe)).toContain(`unknown tool`)
+    expect(engine.warmNamesFor(first)).toEqual([])
+    const direct = await step('describe-fixture', second)
+    expectStable(direct.assembly)
+    expect(direct.result).toMatchObject({ isError: false })
+    expect(JSON.stringify(direct.result)).toContain('parameters')
+    expect(engine.warmNamesFor(second)).toEqual([target])
+    expect(engine.warmNamesFor(first)).toEqual([])
     const searched = await step('search-fixture')
     expect(searched.result).toMatchObject({ isError: false })
+    expectStable(searched.assembly)
+    expect(engine.warmNamesFor(first)).toEqual([target])
     const described = await step('describe-fixture')
     expect(described.result).toMatchObject({ isError: false })
+
+    expectStable(described.assembly)
+    expect(JSON.stringify(described.result)).toContain('parameters')
+    expectStable((await step('describe-fixture')).assembly)
+    expect(engine.warmNamesFor(first)).toEqual([target])
+    const eviction = await step('describe-other')
+    expect(eviction.result).toMatchObject({ isError: false })
+    expectStable(eviction.assembly)
+    expect(engine.warmNamesFor(first)).toEqual([bystander])
+    expect(engine.warmNamesFor(second)).toEqual([target])
+    expectStable((await step(undefined, second)).assembly)
 
     let deny = true
     const observed: string[] = []
@@ -161,10 +196,12 @@ it('keeps only discovery declarations at cold start and uses the real guarded PT
     expect(invokeTool).not.toHaveBeenCalled()
 
     deny = false
-    expect((await step('call-fixture')).result).toMatchObject({ isError: false, value: { result: 'fixture outcome' } })
+    const allowed = await step('call-fixture')
+    expectStable(allowed.assembly)
+    expect(allowed.result).toMatchObject({ isError: false, value: { result: 'fixture outcome' } })
     expect(observed).toEqual([target, target])
     expect(invokeTool).toHaveBeenCalledTimes(1)
-  })
+  }, 'ptc', { maxWarmTools: 1 })
 })
 
 it('reads explicit Profile policy at each new assembly and will not take over an existing bridge', async () => {

@@ -29,6 +29,12 @@ Relevant methods:
 
 Implication: dsh-wsc must use the actual scoped `schemas`/`definitions` surface for search and presentation, and must not bypass `execute`, guards, approval, or step admission. Executor disposers must be retained by the owning plugin context.
 
+### WSC disclosure on 0.2.2-rc.5
+
+- The assembly waterfall controls presentation, not the Host's final Native tool table. WSC does not claim Native hiding. Strict PTC keeps `run_code`; the SDK declares the admitted discovery pair and explicit residents, never additional warm tools.
+- The separate listing orders a copy by registered name. The estimated body budget is `min(thresholdPct / 100 × contextWindow, listingMaxTokens)`, excluding fixed guidance. Use all names with original descriptions if they fit, otherwise all names if they fit (equality counts), otherwise the deferred count. No full parameter schemas are added on overflow.
+- Describe a known name directly or search first. The schema is a tool result, not a system-prompt update. Later `run_code` bindings still depend on current admission and guards. Existing compatible bridges keep ownership in coexistence mode; Skill file management stays in the Web Gateway.
+
 ### `skills`
 
 Source: Host Inspect `Service.listService({ service: "skills" })`.

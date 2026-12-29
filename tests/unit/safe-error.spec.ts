@@ -38,8 +38,8 @@ describe('allowlisted runtime diagnostics', () => {
   })
 
   it('never treats an unknown runtime code as a message template', () => {
-    expect(safeErrorMessage(new SafeRuntimeError(privateText as SafeErrorCode), 'invalid-update')).toContain('invalid-update')
-    expect(safeErrorMessage(new SafeRuntimeError(privateText as SafeErrorCode), 'invalid-update')).not.toContain('fixture-secret')
-    expect(safeDiagnostic(null, '__proto__' as SafeErrorCode).code).toBe('invalid-update')
+    expect(safeErrorMessage(new SafeRuntimeError(privateText as SafeErrorCode), 'runtime-error')).toContain('runtime-error')
+    expect(safeErrorMessage(new SafeRuntimeError(privateText as SafeErrorCode), 'runtime-error')).not.toContain('fixture-secret')
+    expect(safeDiagnostic(null, '__proto__' as SafeErrorCode).code).toBe('runtime-error')
   })
 })

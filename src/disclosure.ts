@@ -1,7 +1,6 @@
 import type { ToolSchema } from '@deepseek-ai/dsh-llm'
 import type { PromptAssembly, PromptPresentation } from '@deepseek-ai/dsh-system-prompt'
 import type { CatalogEntry } from './types.ts'
-import { buildGroupSummary, buildGroupedManifest } from './groups.ts'
 import { estimateTokens } from './catalog.ts'
 
 /** Disclosure tier of the model-visible tool surface (Hermes tiers). */
@@ -18,21 +17,21 @@ export const MANIFEST_CONTEXT = 'dsh-wsc:catalog'
  * Framing header prepended to every manifest so the model cannot mistake
  * deferred tools (listed, not directly callable) for its visible set.
  */
-export const MANIFEST_HEADER = 'Deferred tool catalog — these tools are NOT directly callable. Call tool_search to find one and tool_describe to load its schema; the searched or described tool is injected into your visible tools for the next safe step.'
+export const MANIFEST_HEADER = 'Deferred tool catalog — these tools are NOT directly callable. Use tool_search to find a name or tool_describe to get its full schema. Call admitted tools on a later safe step.'
 
-/** Inputs the tier decision needs; all sizes in tokens except the sizes. */
+/** Catalog sizes count tools; listing estimates and budget count tokens. */
 export interface TierInput {
   /** Total catalog rows (deferred + eager). */
   readonly catalogSize: number
   /** Rows hidden behind the bridge. */
   readonly deferredSize: number
-  /** Estimated tokens of the full grouped manifest. */
+  /** Estimated tokens of the full listing. */
   readonly manifestTokens: number
-  /** Estimated tokens of the names-only grouped manifest. */
+  /** Estimated tokens of the names-only listing. */
   readonly namesOnlyTokens: number
   /** `min(thresholdPct% × contextWindow, listingMaxTokens)`. */
   readonly budget: number
-  /** Below this catalog size the bridge never activates under `auto`. */
+  /** At or below this catalog size the bridge never activates under `auto`. */
   readonly minCatalogSize: number
   /** Whether the bridge must activate regardless of catalog size (`on`). */
   readonly forced: boolean
@@ -57,6 +56,17 @@ export function budgetFor(thresholdPct: number, contextWindow: number, listingMa
   return Math.min((thresholdPct / 100) * contextWindow, listingMaxTokens)
 }
 
+/** Sort only the listing copy. Search ties and rerank indexes use registry order. */
+export function listingBodies(deferred: readonly CatalogEntry[]) {
+  const sorted = deferred.toSorted((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+  const names = sorted.map(entry => `- ${entry.name}`)
+  const full = sorted.map(({ description }, index) => {
+    const text = description.split(/[\r\n\u2028\u2029]+/).map(line => line.trim()).filter(Boolean).join(' ')
+    return text ? `${names[index]}: ${text}` : names[index]
+  })
+  return { full: full.join('\n'), names: names.join('\n') }
+}
+
 export interface DisclosureResult {
   readonly tier: DisclosureTier
   readonly tools: ToolSchema[]
@@ -69,7 +79,7 @@ export interface DisclosureResult {
  * @param entries - the full catalog snapshot.
  * @param eagerNames - tool names that stay directly visible (core + preload).
  * @param bridgeNames - the bridge tool names (always visible).
- * @param tier - the resolved disclosure tier.
+ * @param policy - size gate and listing budget.
  * @param header - framing header for the manifest; defaults to the native one.
  * @returns the slimmed tools and manifest text (empty for tier 0).
  */
@@ -77,9 +87,18 @@ export function computeDisclosure(
   entries: readonly CatalogEntry[],
   eagerNames: ReadonlySet<string>,
   bridgeNames: ReadonlySet<string>,
-  tier: DisclosureTier,
+  policy: Pick<TierInput, 'budget' | 'forced' | 'minCatalogSize'>,
   header: string = MANIFEST_HEADER,
 ): DisclosureResult {
+  const deferred = entries.filter(entry => !eagerNames.has(entry.name) && !bridgeNames.has(entry.name))
+  const bodies = listingBodies(deferred)
+  const tier = computeTier({
+    ...policy,
+    catalogSize: entries.length,
+    deferredSize: deferred.length,
+    manifestTokens: estimateTokens(bodies.full),
+    namesOnlyTokens: estimateTokens(bodies.names),
+  })
   if (tier === 0) {
     return { tier, tools: entries.map(schemaOf), manifest: '' }
   }
@@ -98,22 +117,14 @@ export function computeDisclosure(
       tools.push({ name, description: bridgeFallbackDescription(name), parameters: { type: 'object', properties: {} } })
     }
   }
-  const deferred = entries.filter(entry => !eagerNames.has(entry.name) && !bridgeNames.has(entry.name))
-  let manifest = ''
-  if (deferred.length > 0) {
-    const listing = tier === 1
-      ? buildGroupedManifest(deferred, 'full')
-      : tier === 2
-        ? buildGroupedManifest(deferred, 'names')
-        : buildGroupSummary(deferred)
-    manifest = `${header}\n\n${listing}`
-  }
-  return { tier, tools, manifest }
+  const listing = tier === 1 ? bodies.full : tier === 2 ? bodies.names
+    : `${deferred.length} deferred tool${deferred.length === 1 ? '' : 's'}`
+  return { tier, tools, manifest: `${header}\n\n${listing}` }
 }
 
 function bridgeFallbackDescription(name: string): string {
   switch (name) {
-    case 'tool_search': return 'Search the deferred tool catalog semantically and return ranked matches.'
+    case 'tool_search': return 'Search the deferred tool catalog and return ranked matches.'
     case 'tool_describe': return 'Load the full schema of one deferred tool.'
     default: return 'Tool search bridge.'
   }
@@ -149,6 +160,3 @@ export function withManifest<T extends PromptPresentation>(assembly: T, manifest
 function schemaOf(entry: CatalogEntry): ToolSchema {
   return { name: entry.name, description: entry.description, parameters: entry.parameters }
 }
-
-/** Token estimate helpers reused by the engine's tier decision. */
-export { estimateTokens }

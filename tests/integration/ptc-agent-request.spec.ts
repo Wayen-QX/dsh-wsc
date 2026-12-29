@@ -71,13 +71,16 @@ it.skipIf(!install && !runNodePtc).each(runtimeCases)('delivers and executes on-
     host<{ default: ConfiguredHostService<{ mode: 'read-only'; workspaceRoot: string }> }>('dsh-sandbox-policy'),
     host<{ default: ConfiguredHostService<{ executionMode: 'per-call'; timeoutMs: number; maxTimeoutMs: number; graceMs: number }> }>('dsh-ptc-runtime-node'),
   ]) : undefined
+  const snapshots: string[] = []
   const programOutput = 'wsc-fixture-business-result'
   // The standard test remains subprocess-free. The opt-in Node case sends fixed
   // TypeScript bodies with no file, process, or network operations.
+  const describeProgram = (name: string) => `return await tools.tool_describe(${JSON.stringify({ name })});`
   const programs = nodeRuntime
-    ? [`return await tools.tool_search(${JSON.stringify({ query: target, limit: 1 })});`,
+    ? [describeProgram(other), `return await tools.tool_search(${JSON.stringify({ query: target, limit: 1 })});`,
+      describeProgram(target), describeProgram(target),
       `const value: string = await tools.${target}({}); return 'node-program:' + value;`]
-    : ['discover', 'invoke']
+    : ['direct', 'discover', 'describe', 'describe', 'invoke']
   class FixtureRuntime extends PtcRuntime {
     readonly language = 'typescript'
     readonly isolation = 'fixture'
@@ -86,6 +89,8 @@ it.skipIf(!install && !runNodePtc).each(runtimeCases)('delivers and executes on-
     }
     async run(spec: PtcRunSpec): Promise<PtcRunResult> {
       const tools = spec.bindings.find(binding => binding.global === 'tools')?.functions
+      if (spec.program === 'direct') return { logs: [], value: await tools!.tool_describe!({ name: other }) }
+      if (spec.program === 'describe') return { logs: [], value: await tools!.tool_describe!({ name: target }) }
       if (spec.program === 'discover') return { logs: [], value: await tools!.tool_search!({ query: target, limit: 1 }) }
       if (spec.program === 'invoke') return { logs: [], value: await tools![target]!({}) }
       return { logs: [], error: { kind: 'exception', message: 'unexpected fixture program' } }
@@ -96,6 +101,10 @@ it.skipIf(!install && !runNodePtc).each(runtimeCases)('delivers and executes on-
   const nativeRequests: GenerateOptions[] = []
   const requests: { request: GenerateOptions; promptAtDispatch: string }[] = []
   class CaptureAdapter extends llm.LlmAdapter {
+    override async resolveModel(provider: string, model: string) {
+      return { provider, id: model, name: model, systemPromptUpdate: 'in-history' as const }
+    }
+
     async *stream(request: GenerateOptions): AsyncIterable<StreamChunk> {
       request.signal?.throwIfAborted()
       const isNative = request.sessionId === nativeId
@@ -112,7 +121,7 @@ it.skipIf(!install && !runNodePtc).each(runtimeCases)('delivers and executes on-
         yield { type: 'finish', reason: { kind: 'tool-calls' } }
         return
       }
-      if (!isNative && index !== 2) throw new Error('unexpected fourth request in fixture')
+      if (!isNative && index !== programs.length) throw new Error('unexpected extra request in fixture')
       yield { type: 'block-start', index: 0, blockType: 'text' }
       yield { type: 'text-delta', index: 0, text: 'done' }
       yield { type: 'block-end', index: 0, block: { type: 'text', text: 'done' } }
@@ -162,6 +171,11 @@ it.skipIf(!install && !runNodePtc).each(runtimeCases)('delivers and executes on-
     const fixture = root.plugin({
       inject: ['llm', 'tools'],
       apply(ctx: Context) {
+        ctx.on('session/event', (session, event) => {
+          if (session.id === nativeId) return
+          if (event.type === 'system/message') snapshots.push('system')
+          if (event.type === 'user/message' && String(event.data.source.kind) === 'runtime-context') snapshots.push('runtime-context')
+        })
         ctx.llm.registerAdapter([selection.provider], new CaptureAdapter())
         for (const name of [target, other, 'todo_write']) {
           ctx.tools.register(defineTool({
@@ -188,20 +202,34 @@ it.skipIf(!install && !runNodePtc).each(runtimeCases)('delivers and executes on-
       agent.followup(prompt())
       nativeHandle.agent.followup(prompt())
       await Promise.all([agent.whenIdle(), nativeHandle.agent.whenIdle()])
-      expect(requests).toHaveLength(3)
+      expect(requests).toHaveLength(6)
       expect(nativeRequests).toHaveLength(1)
       expect(nativeRequests[0]!.tools?.map(tool => tool.name)).toEqual(expect.arrayContaining([target, other, 'tool_search']))
       expect(nativeRequests[0]!.tools?.map(tool => tool.name)).not.toContain('run_code')
       expect(sdkNames(systemText(nativeRequests[0]!))).toEqual([])
-      const [initial, discovered, result] = requests
-      expect(requests.map(entry => entry.request.tools?.map(tool => tool.name))).toEqual([['run_code'], ['run_code'], ['run_code']])
-      expect(sdkNames(initial!.promptAtDispatch)).toEqual(['tool_describe', 'tool_search'])
-      expect(JSON.stringify(initial!.request.messages)).toContain(target) // lightweight manifest, not a definition
-      expect(sdkNames(discovered!.promptAtDispatch)).toEqual(['tool_describe', 'tool_search'])
-      expect(systemText(initial!.request)).toBe(initial!.promptAtDispatch)
-      expect(systemText(discovered!.request)).toBe(initial!.promptAtDispatch)
-      expect(systemText(result!.request)).toBe(initial!.promptAtDispatch)
-      expect(JSON.stringify(result!.request.messages)).toContain(nodeRuntime ? `node-program:${programOutput}` : programOutput)
+      const initial = requests[0]!
+      // The installed Agent Loop adds this source kind; its type augmentation is not a local dependency.
+      const contextOf = (request: GenerateOptions) => request.messages.filter(message =>
+        message.role === 'user' && String(message.source?.kind) === 'runtime-context')
+      const initialContext = contextOf(initial.request)
+      expect(initialContext).toHaveLength(1)
+      expect(JSON.stringify(initialContext)).toContain('- ' + target + ':')
+      expect(JSON.stringify(initialContext)).not.toMatch(/ungrouped|tool_slimmer_|dsh-wsc-setup/)
+      for (const { request, promptAtDispatch } of requests) {
+        expect(request.tools?.map(tool => tool.name)).toEqual(['run_code'])
+        expect(sdkNames(promptAtDispatch)).toEqual(['tool_describe', 'tool_search'])
+        expect(promptAtDispatch).toBe(initial.promptAtDispatch)
+        expect(systemText(request)).toBe(initial.promptAtDispatch)
+        expect(request.messages.filter(message => message.role === 'system')).toHaveLength(1)
+        expect(contextOf(request)).toStrictEqual(initialContext)
+      }
+      expect(snapshots).toEqual(['system', 'runtime-context'])
+      const lastResult = (step: number) => JSON.stringify(requests[step]!.request.messages.filter(message => message.role === 'tool').at(-1))
+      expect(lastResult(1)).toContain('parameters')
+      expect(lastResult(2)).toContain('matches')
+      expect(lastResult(3)).toContain('parameters')
+      expect(lastResult(4)).toContain('parameters')
+      expect(lastResult(5)).toContain(nodeRuntime ? `node-program:${programOutput}` : programOutput)
       expect(agent.session.requestHeader()?.tools?.map(tool => tool.name)).toEqual(['run_code'])
       expect(guardObserved).toEqual([target])
       expect(runTarget).toHaveBeenCalledTimes(1)

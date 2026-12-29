@@ -1,17 +1,10 @@
 import type { ToolSchema } from '@deepseek-ai/dsh-llm';
-import type { RuntimeDiagnostic } from './safe-error.ts';
 /** Where the runtime config file lives: user-global or per-project. */
 export type RuntimeScope = 'user' | 'project';
 /** Which runtime config file the engine reads; `auto` prefers the project file. */
 export type ConfigScope = RuntimeScope | 'auto';
 /** When the bridge activates: `auto` gates on catalog size. */
 export type EnableMode = 'auto' | 'on' | 'off';
-/** One user-defined tool group: exact names and/or name prefixes. */
-export interface ToolGroupSpec {
-    readonly name: string;
-    readonly tools?: readonly string[];
-    readonly prefixes?: readonly string[];
-}
 /** Rerank matcher (OpenAI-compatible `/v1/rerank` shape). The only matcher type. */
 export interface RerankMatcherConfig {
     readonly endpoint: string;
@@ -24,10 +17,9 @@ export interface PreloadConfig {
     readonly enabled: boolean;
     readonly topK: number;
 }
-/** The runtime `dsh-wsc.json` file written by the setup skill. */
+/** The runtime `dsh-wsc.json` file maintained by the user. */
 export interface RuntimeFileConfig {
     readonly version?: number;
-    readonly groups?: readonly ToolGroupSpec[];
     readonly matcher?: RerankMatcherConfig;
     readonly preload?: PreloadConfig;
     readonly core?: readonly string[];
@@ -70,57 +62,18 @@ export interface CatalogSource {
     readonly reason?: string;
 }
 export declare const UNKNOWN_CATALOG_SOURCE: CatalogSource;
-/** One catalog row: schema fields plus group, source, and runtime state. */
+/** One catalog row: schema fields and source attribution. */
 export interface CatalogEntry {
     readonly name: string;
     readonly description: string;
     readonly parameters: ToolSchema['parameters'];
-    readonly group: string | undefined;
     readonly source?: CatalogSource;
 }
 /** One rerank result projected back onto its catalog entry. */
 export interface SearchMatch {
     readonly name: string;
     readonly description: string;
-    readonly group: string | undefined;
     readonly score: number;
     readonly source?: CatalogSource;
-}
-/** The full catalog the setup UI/skill reads; deferred and loaded are separate. */
-export interface CatalogView {
-    readonly count: number;
-    readonly groups: readonly {
-        readonly name: string;
-        readonly count: number;
-    }[];
-    readonly tools: readonly {
-        readonly name: string;
-        readonly description: string;
-        readonly group: string | null;
-        readonly deferred: boolean;
-        readonly loaded: boolean;
-        readonly source: CatalogSource;
-    }[];
-}
-/** What the setup skill writes through `tool_slimmer_update_config`. */
-export interface UpdateConfigInput {
-    readonly scope?: RuntimeScope;
-    readonly groups?: readonly ToolGroupSpec[];
-    readonly matcher?: RerankMatcherConfig;
-    readonly preload?: PreloadConfig;
-    readonly core?: readonly string[];
-}
-/** Result of `tool_slimmer_update_config`. */
-export interface UpdateConfigResult {
-    readonly path: string;
-    readonly scope: RuntimeScope;
-    readonly groups: readonly {
-        readonly name: string;
-        readonly tools: readonly string[];
-    }[];
-    readonly matcherConfigured: boolean;
-    /** Configuration intent, not proof that preload is active on the current path. */
-    readonly preloadEnabled: boolean;
-    readonly diagnostics?: readonly RuntimeDiagnostic[];
 }
 //# sourceMappingURL=types.d.ts.map

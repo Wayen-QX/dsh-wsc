@@ -183,6 +183,24 @@ describe('Workspace Control Client wiring', () => {
     expect(client).toContain('saveWorkspaceDefaults')
   })
 
+  it('highlights workspace sources in General without treating inherited settings as local overrides', () => {
+    const start = client.indexOf('const layerLabel = layer =>', client.indexOf('function GeneralTab'))
+    const helpers = client.slice(start, client.indexOf('const row = (key,', start))
+    const { layerBadge, ownLayer } = runInNewContext(`${helpers}; ({ layerBadge, ownLayer })`, {
+      workspaceScope: { workspaceId: 'child' }, workspaceId: 'child', SourceBadge: 'badge',
+      h: (_tag: string, props: object) => props, t: (key: string) => key,
+    })
+    for (const workspaceId of ['child', 'parent']) {
+      const layer = { kind: 'workspace', workspaceId, title: 'Project' }
+      expect(layerBadge(layer)).toEqual({ source: 'Project', workspace: true })
+      expect(ownLayer(layer)).toBe(workspaceId === 'child')
+    }
+    expect(layerBadge({ kind: 'profile' }).workspace).toBe(false)
+    expect(layerBadge({ kind: 'default' }).workspace).toBe(false)
+    expect(client).toContain("workspace ? 'dsh-wsc-badge workspace' : 'dsh-wsc-badge'")
+    expect(client).toMatch(/\.dsh-wsc-pill\.workspace, \.dsh-wsc-badge\.workspace,[^{]*\.dsh-wsc-skill-badge\.effective \{/)
+  })
+
   it('scopes the workspace dialog and shows the effective layer per tool row', () => {
     expect(client).toContain('workspaceScopeNote')
     expect(client).toContain('layerProfile')
@@ -201,6 +219,18 @@ describe('Workspace Control Client wiring', () => {
     expect(client).toContain('h(SourceBadge, { source: layerLabel(row) })')
     expect(client).toContain('useSnapshot(wscRemote, version, workspaceId)')
     expect(client).toContain("'unknown-workspace': 'unknownWorkspace'")
+  })
+
+  it('uses the skill success and warning colors for resident and mixed tool states only', () => {
+    const label = client.slice(client.indexOf('const exposureLabel ='), client.indexOf('const exposureSelect ='))
+    const render = runInNewContext(`${label}; exposureLabel`, {
+      h: (_tag: string, props: object, text: string) => ({ ...props, text }), t: (key: string) => key,
+    })
+    expect(render('resident')).toEqual({ className: 'dsh-wsc-exposure-badge resident', text: 'resident' })
+    expect(render('mixed')).toEqual({ className: 'dsh-wsc-exposure-badge mixed', text: 'exposureMixed' })
+    expect(render('on-demand')).toBe('onDemand')
+    expect(client).toMatch(/\.dsh-wsc-switch\.on, \.dsh-wsc-exposure-badge\.resident, \.dsh-wsc-skill-badge\.effective \{[^}]*--dsw-alias-state-success-primary/)
+    expect(client).toMatch(/\.dsh-wsc-switch\.mixed, \.dsh-wsc-exposure-badge\.mixed, \.dsh-wsc-skill-badge\.warn \{[^}]*--dsw-alias-state-warn-primary/)
   })
 
   it('reads a Profile-level snapshot and never fabricates session observation', () => {
@@ -465,8 +495,9 @@ describe('Workspace Control Client wiring', () => {
     const section = client.slice(start, client.indexOf('\n    return {', start))
     expect(section).toContain('const workspaceScoped = workspaceId !== undefined')
     expect(section).toContain("const scopeName = typeof workspaceName === 'string' && workspaceName !== '' ? workspaceName : t('workspaceUnnamed')")
-    expect(section).toContain("t('workspaceContext').replace('{name}', scopeName)")
-    expect(section).toContain("t('profileScope')")
+    expect(client).toContain("workspace ? 'dsh-wsc-pill workspace' : 'dsh-wsc-pill'")
+    expect(section).toContain("h(Pill, { workspace: true }, t('workspaceContext').replace('{name}', scopeName))")
+    expect(section).toContain("h(Pill, null, t('profileScope'))")
     expect(section).toContain("t(workspaceScoped ? 'introWorkspace' : 'intro')")
     expect(section).toContain("toast === 'savedWorkspace'")
     expect(section).toContain("toast === 'defaultsSavedWorkspace'")

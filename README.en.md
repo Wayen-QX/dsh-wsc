@@ -25,7 +25,7 @@ More tools make first-request tool declarations longer; more projects make per-p
 
 | Goal | How it works |
 | --- | --- |
-| Shrink first-request tool declarations in PTC Sessions | The first request declares only `tool_search`, `tool_describe`, and a tool manifest; discovered business tools are called on later steps using the schema returned by `tool_describe`, without rewriting the system prompt again. |
+| Shrink first-request tool declarations in PTC Sessions and keep the prompt stable | The first SDK declares only `tool_search`, `tool_describe`, and explicit residents, with a separate deferred listing; discovered business tools are called on later steps using the schema returned by `tool_describe`, without rewriting the system prompt or manifest again, so Session history does not accumulate repeated context. |
 | Give each project its own tool policy | Tools are grouped by source block with block-level on-demand/resident switches; policy inherits along canonical directory prefixes and shows the effective layer. |
 | Prepare consistent defaults for new Sessions | Set model, reasoning effort, agent preset, and permission mode at the Profile or workspace layer. |
 | Manage Skills in one place | Browse user, every registered workspace, system built-in, preset, and plugin Skills; view or edit files, import/export, tag, disable, or copy them. |
@@ -75,7 +75,7 @@ You do not need to install `dsh-tool-search` separately. When an existing search
 
 ## On-demand exposure applies to the PTC preset only
 
-Measured live (DSH 0.2.2-rc.5, `deepseek-flash`):
+Historical live measurement, not validation of this change (DSH 0.2.2-rc.5, `deepseek-flash`):
 
 | Session | First-request business tool declarations | First-request context |
 | --- | --- | --- |
@@ -87,7 +87,22 @@ Numbers vary with the model, preset, and installed tools; this was one measureme
 
 The cause is a Host seam: `system-prompt/assemble` receives an assembly without `tools`, and the Host reattaches provider tool declarations after that hook, so WSC's Native tool rewrite is discarded. **Standard (Native) Sessions cannot reduce tool exposure in this version**; choose the PTC preset when declaration tokens matter.
 
-At cold start the PTC SDK declares only `tool_search`, `tool_describe`, and a budgeted manifest. A tool found by search or describe enters the current Session's warm set (bounded by `maxWarmTools`) but does not rewrite `tools:sdk` or the tool manifest again: DSH appends changed system prompts and runtime contexts to the Session history, so repeated declarations would stack context. The model uses the full schema returned by `tool_describe` and calls a discovered tool through `run_code`'s `tools.<name>` on later safe steps. Tool calls still go through Host approvals, guards, and session events; on-demand display is not access control.
+At cold start the strict PTC SDK declares only admitted `tool_search`, `tool_describe`, and explicitly resident tools. The separate `dsh-wsc:catalog` lists deferred capabilities without parameters. For example:
+
+```text
+- git_status: Show repository status
+- mcp__maps__lookup: Find a place by name
+```
+
+The listing sorts registered names case-sensitively and folds line breaks without truncating or summarizing descriptions. The estimated body budget is `min(thresholdPct / 100 × contextWindow, listingMaxTokens)`. It excludes fixed discovery instructions and is not a cap on the entire request. An exact fit is accepted. On overflow, the listing falls back to all names, then a count (e.g. `2 deferred tools`) and discovery instructions, never full declarations. No listing is added when disclosure is off or nothing is deferred.
+
+Full parameters can enter conversation history as a `tool_describe` result, not as a system prompt rewrite. A tool found by search or describe enters the current Session's warm set (bounded by `maxWarmTools`) but does not rewrite `tools:sdk` or the tool manifest again: DSH appends changed system prompts and runtime contexts to the Session history, so repeated declarations would stack context. The model uses the full schema returned by `tool_describe` and calls a discovered tool through `run_code`'s `tools.<name>` on later safe steps. Tool calls still go through Host approvals, guards, and session events; on-demand display is not access control.
+
+### Advantage: discovery does not rewrite the prompt or stack context
+
+In strict PTC, WSC deliberately never appends `tools:sdk` declarations or manifest changes for a "discovered" tool. The warm record is used only for loaded-state display and Session state observation; it does not participate in strict PTC declaration computation. While the tool catalog, resident policy, and similar inputs stay unchanged, `tools:sdk` and the `dsh-wsc:catalog` manifest stay unchanged on later safe steps. DSH therefore does not append a new system-prompt snapshot and runtime context to Session history every time a tool is discovered. Long Sessions do not accumulate multiple full declarations from repeated tool loading, and the prompt at the start of each request is not rewritten repeatedly, which helps keep the request prefix stable.
+
+This does not reduce runtime callability: the DSH PTC executor builds `tools.<name>` bindings from the Host registry and current admission set when it runs `run_code`; the model obtains the full schema from the `tool_describe` result once and can then call the tool inside `run_code`. Tool calls still pass through Host approvals, guards, and session events. If history compaction makes the `tool_describe` result unavailable, the model can search or describe again without permanently writing the declaration back into the system prompt.
 
 ## Workspace control
 
@@ -141,14 +156,9 @@ The Skills tab is a management page shared by Settings and the workspace dialog:
 
 ## What the agent can do
 
-The plugin provides two on-demand search bridge tools, two configuration tools, and the `dsh-wsc-setup` Skill.
+When WSC owns discovery, it registers only `tool_search` and `tool_describe`. Describe a known name directly or search first. With an existing compatible bridge, the default coexistence mode keeps Web management available without registering a second bridge or taking over discovery.
 
-| Purpose | Tools |
-| --- | --- |
-| Search and describe business tools | `tool_search`, `tool_describe` |
-| Read the full tool catalog; write tool groups, rerank, and preload config | `tool_slimmer_catalog`, `tool_slimmer_update_config` |
-
-`dsh-wsc-setup` reads the full tool catalog, proposes groups, asks whether to write user or project config, then calls the configuration tool. Tool groups affect the manifest and search-result grouping, not the on-demand/resident policy in the Web Tools tab. Skill file management is only available in the Web panel; there are no model-side management tools.
+**Breaking change:** Removed `dsh-wsc-setup`, `tool_slimmer_catalog`, `tool_slimmer_update_config`, and the `group` field in search results. Local keyword search works without configuration. Users can configure a matcher manually; tool sources, policy and Skill files remain in the Web panel. Host Skill invocation is unchanged.
 
 ## Configuration
 
@@ -160,7 +170,7 @@ The plugin row in `cordis.patch.yml` holds static tuning. Effective defaults in 
 | --- | --- | --- |
 | `enabled` | `on` | `auto` / `on` / `off`; `off` disables WSC's declaration rewrite |
 | `strictPtcOnDemand` | `auto` | Whether to enable in strict PTC steps; `auto` follows the strict PTC executor |
-| `minCatalogSize` | `0` | Keep full declarations below this catalog size; this bundle disables the threshold |
+| `minCatalogSize` | `0` | Keep full declarations at or below this admitted catalog size unless forced by strict PTC or `on` |
 | `thresholdPct` | `5` | Manifest budget as a share of the context window |
 | `listingMaxTokens` | `4000` | Manifest budget cap |
 | `contextWindow` | `128000` | Context window used for budget calculation |
@@ -173,17 +183,18 @@ The plugin row in `cordis.patch.yml` holds static tuning. Effective defaults in 
 
 ### Runtime configuration
 
-Tool groups, the rerank matcher, optional preload, and extra core tools are stored in:
+The rerank matcher, optional preload, and extra core tools are stored in:
 
 - User: `~/.dsh/dsh-wsc.json`
 - Project: `<workspace>/.dsh/dsh-wsc.json`
 
-The user path follows `DSH_HOME` (default `~/.dsh`). The file is written by `dsh-wsc-setup` or `tool_slimmer_update_config`; you can also edit it manually. `configScope` picks the layer: `user` reads only user config; `auto` prefers project config; `project` reads project config and falls back to user config when missing.
+The user path follows `DSH_HOME` (default `~/.dsh`). For semantic search, edit the user file locally and replace the example placeholders. Keys are stored in plaintext; never paste them into chat or commit them to a project. WSC's config store rejects project writes containing `matcher.apiKey` before writing, even if copied implicitly. Existing project matchers remain readable; no credentials are migrated or removed.
 
-- Without a matcher, search uses local keyword matching.
-- With a matcher, `tool_search` sends the query and candidate tool names, descriptions, and groups to the configured `endpoint` (an OpenAI-compatible rerank service).
-- On non-strict paths where preload is allowed, the last available user text block is also sent to that service; strict PTC always skips preload.
-- A project config with a plaintext `matcher.apiKey` is rejected at save time and the existing file is unchanged. A user config stores the key in plaintext; it is not an encrypted credential store. Never paste real credentials into the conversation.
+`configScope` selects a **whole file**. The bundle defaults to `user` (user file only). Both `auto` and `project` prefer a valid project file for the current workspace and otherwise fall back to the user file. A project file containing only legacy `groups` is still a valid empty configuration; it does not inherit a user matcher. Groups are ignored without validation, rewriting, or conversion into sources or resident policy. **Review the selected file locally before upgrading:** valid matcher, preload or core settings previously blocked by invalid groups may take effect again.
+
+- Without a matcher, `tool_search({ query: "git_status" })` matches exact names and keywords in names or descriptions locally. It returns `mode: "keyword"`, possibly with no matches, without making a request.
+- With a matcher, search sends the query and candidate documents (e.g. `git_status: Show repository status`, no source or group prefix) to the configured compatible rerank service. Timeout, network, HTTP or malformed response failures fall back to keyword search with a safe diagnostic category.
+- Only on eligible non-strict paths with preload enabled and a configured matcher does preload also send the last available user text block. Strict PTC always skips preload.
 
 <details>
 <summary>Runtime config example</summary>
@@ -192,10 +203,6 @@ The user path follows `DSH_HOME` (default `~/.dsh`). The file is written by `dsh
 {
   "version": 1,
   "scope": "user",
-  "groups": [
-    { "name": "git", "prefixes": ["git_"] },
-    { "name": "web", "tools": ["web_search", "web_fetch"] }
-  ],
   "matcher": {
     "endpoint": "https://example.com/v1/rerank",
     "apiKey": "<API key>",
@@ -208,7 +215,7 @@ The user path follows `DSH_HOME` (default `~/.dsh`). The file is written by `dsh
 
 </details>
 
-`groups` here affect only the tool manifest and search-result grouping; the Web Tools tab's on-demand/resident policy is stored in WSC's storage domain, not this JSON.
+The Web Tools tab's on-demand/resident policy is stored in WSC's storage domain, not this JSON.
 
 ## Running and maintenance
 
